@@ -1,0 +1,10 @@
+// Entry point compiled by quartz-go at build time. custom.scss is resolved by
+// the build's import resolver (from the config directory); it is imported after
+// the built-in rules so its rules win, and before _theme.scss so overridden
+// SCSS variables are emitted as CSS custom properties.
+@import "variables";
+@import "mixins";
+@import "base";
+@import "callouts";
+@import "custom";
+@import "theme";

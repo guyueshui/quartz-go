@@ -1,0 +1,78 @@
+# quartz-go 配置示例
+# 用法：复制为 quartz-go.yaml 后放到仓库根目录（或任意位置用 --config 指定）。
+# 配置中的相对路径以本配置文件所在目录为基准；命令行参数优先。
+
+site:
+  title: learn2live
+  description: 个人笔记
+  # baseUrl 可带子路径，例如 https://yychi.github.io/learn2live
+  # 站内链接本身是相对路径，因此不依赖此值；它用于后续的 canonical/sitemap/RSS。
+  baseUrl: https://example.com/learn2live
+  lang: zh-CN
+  author: yychi
+
+vault: /home/yychi/Documents/learn2live
+out: ./public
+
+# 始终忽略：.git / .obsidian / .trash / node_modules / .quartz-go-cache / .DS_Store / __pycache__
+# 匹配语法是 glob：* 单层、** 跨层、? 单字符、[abc] 字符集；+ 是字面量，不是正则量词。
+# 忽略所有以点开头的文件/目录用 ".*"；正则里 ".+" 会匹配任意非空名称，不能拿来表达这个意思。
+ignore:
+  - "**/*.pyc"
+  # - "__obex/**"          # 模板与示例目录，按需排除
+  # - "**/node_modules/**"
+  # - ".*"                 # 所有隐藏文件/目录
+
+publish:
+  # include（默认，全部发布）或 exclude（仅发布被规则 include 的页面）
+  default: include
+  include: []               # 可选：路径白名单（非空时只有匹配的笔记会发布）
+  exclude: []               # 路径黑名单（glob，命中即不发布）
+  rules:                    # 按顺序匹配 frontmatter，第一条命中生效
+    - field: draft
+      equals: true
+      action: exclude
+    - field: publish
+      equals: false
+      action: exclude
+    # - field: dg-publish
+    #   equals: true
+    #   action: include
+
+markdown:
+  # 省略时读取 .obsidian/app.json 的 strictLineBreaks；
+  # true = 单换行折叠为空格（CommonMark），false = 单换行渲染为 <br>
+  strictLineBreaks: true
+  # allow = 与 Obsidian 一样透传原始 HTML；escape = 全部转义
+  rawHtml: allow
+
+features:
+  search: true              # M2 起生效
+  graph: true               # M2 起生效
+  spa: true                 # 站内链接无刷新跳转；无 JS 时退化为普通多页
+  math: true
+  mermaid: true
+  canvas: false             # Obsidian .canvas 画板页（默认关闭）
+  bases: false              # Obsidian .base 数据库视图（默认关闭）
+
+graph:
+  # 对标 Quartz Graph 组件的 showTags / removeTags
+  showTags: true            # 节点图里把标签也画成节点（默认启用）
+  removeTags: []            # 不进入图的标签，例如 ["private", "daily"]
+
+explorer:
+  # 只过滤 explorer 侧栏（Quartz Explorer filterFn 等价），不影响页面生成与附件复制
+  include: []               # 可选白名单
+  exclude: []               # 例如 ["assets"] 隐藏 assets 目录；["assets/**"] 按路径排除
+
+# 自定义样式不在配置里：把 custom.scss 放在本配置文件同目录，构建时与内置 SCSS
+# 一起编译为 static/style.css。可在其中覆盖主题变量、用 callout mixin 定义自定义 callout。
+# 自定义字体等静态文件放在本配置文件同目录的 static/ 下（会复制到 public/static/），
+# custom.scss 中按相对 /static/ 的路径引用，例如 url("myfont.woff2")。
+# 示例（写进 custom.scss）：
+#   $secondary: #0b7285;
+#   @include callout("idea", #f59e0b);
+
+dev:
+  port: 8080
+  host: 127.0.0.1

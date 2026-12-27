@@ -1,0 +1,7 @@
+/public/
+/qg
+/quartz-go
+/quartz-go.yaml
+*.prof
+*.test
+.quartz-go-cache/

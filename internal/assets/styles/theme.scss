@@ -1,0 +1,43 @@
+// Emits the theme CSS custom properties from the SCSS variables. Imported
+// after custom.scss so overrides made there take effect.
+:root {
+  --light: #{$light};
+  --lightgray: #{$lightgray};
+  --gray: #{$gray};
+  --darkgray: #{$darkgray};
+  --dark: #{$dark};
+  --secondary: #{$secondary};
+  --tertiary: #{$tertiary};
+  --highlight: #{$highlight};
+  --textHighlight: #{$textHighlight};
+
+  --titleFont: #{$titleFont};
+  --headerFont: #{$headerFont};
+  --bodyFont: #{$bodyFont};
+  --codeFont: #{$codeFont};
+
+  --background-primary: var(--light);
+  --background-secondary: var(--lightgray);
+  --background-modifier-border: var(--lightgray);
+  --text-normal: var(--darkgray);
+  --text-muted: var(--gray);
+  --text-accent: var(--secondary);
+  --text-accent-hover: var(--tertiary);
+  --link-color: var(--secondary);
+  --link-color-hover: var(--tertiary);
+  --tag-background: var(--highlight);
+  --tag-color: var(--secondary);
+}
+
+:root[saved-theme="dark"] {
+  --light: #{$darkmode-light};
+  --lightgray: #{$darkmode-lightgray};
+  --gray: #{$darkmode-gray};
+  --darkgray: #{$darkmode-darkgray};
+  --dark: #{$darkmode-dark};
+  --secondary: #{$darkmode-secondary};
+  --tertiary: #{$darkmode-tertiary};
+  --highlight: #{$darkmode-highlight};
+  --textHighlight: #{$darkmode-textHighlight};
+  color-scheme: dark;
+}

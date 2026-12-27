@@ -1,0 +1,21 @@
+// Mixins available to custom.scss (imported before it by the build).
+
+// Define a custom callout type. The renderer emits data-callout="<type>" for
+// any callout it does not know, so styling is all that is needed.
+//
+//   @include callout("idea", #f59e0b);
+//   @include callout("idea", #f59e0b, $icon: url("data:image/svg+xml,..."));
+//   @include callout("quote2", #888, $icon: var(--callout-icon-quote), $border: #88888844, $bg: #88888810);
+//
+// $color must be a Sass color (hex/rgb) so the translucent border/background
+// can be derived; pass $border and $bg explicitly to use CSS variables.
+@mixin callout($type, $color, $icon: null, $border: null, $bg: null) {
+  .callout[data-callout="#{$type}"] {
+    --color: #{$color};
+    --border: #{if($border != null, $border, rgba($color, 0.27))};
+    --bg: #{if($bg != null, $bg, rgba($color, 0.06))};
+    @if $icon != null {
+      --callout-icon: #{$icon};
+    }
+  }
+}

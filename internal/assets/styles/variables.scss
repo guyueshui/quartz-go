@@ -1,0 +1,30 @@
+// Theme variables (SCSS). Override them in custom.scss next to quartz-go.yaml.
+// The compiled values are emitted as CSS custom properties by _theme.scss.
+
+// Light theme
+$light: #faf8f8 !default;
+$lightgray: #e5e5e5 !default;
+$gray: #727272 !default;
+$darkgray: #4e4e4e !default;
+$dark: #2b2b2b !default;
+$secondary: #284b63 !default;
+$tertiary: #587971 !default;
+$highlight: #8f9fa926 !default;
+$textHighlight: #fff23688 !default;
+
+// Dark theme
+$darkmode-light: #161618 !default;
+$darkmode-lightgray: #393639 !default;
+$darkmode-gray: #7f7f7f !default;
+$darkmode-darkgray: #d4d4d4 !default;
+$darkmode-dark: #ebebec !default;
+$darkmode-secondary: #7b97aa !default;
+$darkmode-tertiary: #84a59d !default;
+$darkmode-highlight: #8f9fa926 !default;
+$darkmode-textHighlight: #b3aa0288 !default;
+
+// Fonts
+$titleFont: "Schibsted Grotesk", system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol" !default;
+$headerFont: "Schibsted Grotesk", system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol" !default;
+$bodyFont: "Source Sans Pro", system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol" !default;
+$codeFont: "IBM Plex Mono", ui-monospace, SFMono-Regular, SF Mono, Menlo, monospace !default;

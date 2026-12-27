@@ -1,0 +1,111 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestShouldPublish(t *testing.T) {
+	p := Publish{
+		Default: "include",
+		Exclude: []string{"__obex/**", "secret.md"},
+		Rules: []PublishRule{
+			{Field: "draft", Equals: true, Action: "exclude"},
+			{Field: "dg-publish", Equals: true, Action: "include"},
+		},
+	}
+	cases := []struct {
+		rel  string
+		fm   map[string]any
+		want bool
+	}{
+		{"notes/a.md", nil, true},
+		{"notes/b.md", map[string]any{"draft": true}, false},
+		{"notes/c.md", map[string]any{"draft": false}, true},
+		{"__obex/templater/x.md", nil, false},
+		{"secret.md", nil, false},
+		{"notes/d.md", map[string]any{"Draft": true}, false},
+		{"notes/e.md", map[string]any{"dg-publish": true}, true},
+		{"notes/f.md", map[string]any{"draft": true, "dg-publish": true}, false},
+	}
+	for _, c := range cases {
+		if got := p.ShouldPublish(c.rel, c.fm); got != c.want {
+			t.Errorf("ShouldPublish(%q,%v) = %v, want %v", c.rel, c.fm, got, c.want)
+		}
+	}
+}
+
+func TestShouldPublishWhitelist(t *testing.T) {
+	p := Publish{Default: "include", Include: []string{"notes/**"}}
+	if !p.ShouldPublish("notes/a.md", nil) {
+		t.Error("notes/a.md should be included")
+	}
+	if p.ShouldPublish("other/a.md", nil) {
+		t.Error("other/a.md should be excluded by whitelist")
+	}
+}
+
+func TestExplorerShouldShow(t *testing.T) {
+	e := Explorer{
+		Include: []string{"notes/**", "assets/**"},
+		Exclude: []string{"notes/private/**", "**/secret.md"},
+	}
+	cases := []struct {
+		rel  string
+		want bool
+	}{
+		{"notes/a.md", true},
+		{"notes/private/x.md", false},
+		{"notes/secret.md", false},
+		{"assets/excalidraw/draw.md", true},
+		{"other/a.md", false},
+	}
+	for _, c := range cases {
+		if got := e.ShouldShow(c.rel); got != c.want {
+			t.Errorf("ShouldShow(%q) = %v, want %v", c.rel, got, c.want)
+		}
+	}
+	// A bare name matches the folder path itself; the site tree filter then
+	// prunes the whole folder subtree.
+	e2 := Explorer{Exclude: []string{"assets"}}
+	if e2.ShouldShow("assets") {
+		t.Error("assets folder should be hidden")
+	}
+	if !e2.ShouldShow("notes/a.md") {
+		t.Error("unrelated notes should stay visible")
+	}
+	e3 := Explorer{Exclude: []string{"life/亲子"}}
+	if e3.ShouldShow("life/亲子") {
+		t.Error("Chinese folder pattern should match")
+	}
+}
+
+func TestLoadCustomSCSSPath(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "quartz-go.yaml")
+	if err := os.WriteFile(cfgPath, []byte("vault: ./vault\nout: ./public\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(dir, "custom.scss"); cfg.CustomSCSS != want {
+		t.Errorf("CustomSCSS = %q, want %q", cfg.CustomSCSS, want)
+	}
+	if want := filepath.Join(dir, "static"); cfg.UserStatic != want {
+		t.Errorf("UserStatic = %q, want %q", cfg.UserStatic, want)
+	}
+}
+
+func TestValidate(t *testing.T) {
+	c := Default()
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	c.Publish.Rules = []PublishRule{{Field: "x", Equals: true, Action: "maybe"}}
+	if err := c.Validate(); err == nil {
+		t.Error("expected error for invalid action")
+	}
+}
