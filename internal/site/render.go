@@ -52,6 +52,8 @@ type PageData struct {
 	StaticURL    string
 	RootURL      string
 	HomeHref     string
+	ExtraHead    template.HTML
+	Footer       template.HTML
 	UseMath      bool
 	UseMermaid   bool
 	SPA          bool
@@ -69,6 +71,17 @@ func (s *Site) renderAndEmit(outDir string) error {
 	if err != nil {
 		return err
 	}
+	s.extraHead = ""
+	if s.Cfg.CustomHead != "" {
+		if b, err := os.ReadFile(s.Cfg.CustomHead); err != nil {
+			if !os.IsNotExist(err) {
+				return fmt.Errorf("read custom head: %w", err)
+			}
+		} else {
+			s.extraHead = string(b)
+		}
+	}
+	s.footerHTML = s.renderFooter()
 	if err := cleanOutDir(outDir, s.Cfg.Vault); err != nil {
 		return err
 	}
@@ -338,6 +351,8 @@ func (s *Site) makePageData(pageSlug, pageTitle, htmlContent string, doc *ofm.Do
 		StaticURL:    rootURL(pageSlug) + "static/",
 		RootURL:      rootURL(pageSlug),
 		HomeHref:     slug.PageHref(pageSlug, "index"),
+		ExtraHead:    template.HTML(s.extraHead),
+		Footer:       template.HTML(s.footerHTML),
 		UseMath:      useMath,
 		UseMermaid:   useMermaid,
 		SPA:          s.Cfg.Features.SPAOn(),

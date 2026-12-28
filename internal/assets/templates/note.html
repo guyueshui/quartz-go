@@ -6,6 +6,7 @@
   <title>{{.Title}}</title>
   {{if .Description}}<meta name="description" content="{{.Description}}">{{end}}
   <meta name="generator" content="quartz-go">
+  {{if .ExtraHead}}{{.ExtraHead}}{{end}}
   {{if .GraphOn}}<link rel="preload" href="{{.StaticURL}}d3.min.js" as="script">{{end}}
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -133,11 +134,7 @@
     <hr>
     <div class="page-footer"></div>
     <footer>
-      <p>Created with <a href="https://github.com/yychi/quartz-go">quartz-go</a></p>
-      <ul>
-        <li><a href="https://quartz.jzhao.xyz/">Quartz</a></li>
-        <li><a href="https://github.com/yychi/quartz-go">GitHub</a></li>
-      </ul>
+      {{.Footer}}
     </footer>
   </main>
   <aside class="right sidebar">

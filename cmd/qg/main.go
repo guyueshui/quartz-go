@@ -414,6 +414,11 @@ func inVaultOrCustom(cfg *config.Config, p string) bool {
 			return true
 		}
 	}
+	if cfg.CustomHead != "" {
+		if c, err := filepath.Abs(cfg.CustomHead); err == nil && ap == c {
+			return true
+		}
+	}
 	v, err := filepath.Abs(cfg.Vault)
 	if err != nil {
 		return false

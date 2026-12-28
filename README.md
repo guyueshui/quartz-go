@@ -87,6 +87,18 @@ explorer:
 
 匹配规则与 `publish` 一致：含 `/` 的 pattern 匹配 vault 相对路径，不含 `/` 的按 basename 匹配；支持 `*`、`**`、`?`、`[...]`。文件夹命中后整棵子树隐藏；过滤后为空的文件夹（且没有可见 index 页）也会被隐藏。
 
+## 页脚（footer）
+
+```yaml
+footer:
+  since: 2025
+  content: "© {since} - {year} ❤️ Yychi"
+```
+
+- `since`：站点起始年份；`content` 留空时，设置了 `since` 就渲染 `© 2025 - 2026`（与当前年份相同时只显示 `© 2025`），未设置 `since` 时保留内置的 quartz-go 页脚。
+- `content`：自定义页脚 HTML，原样输出，支持占位符 `{since}`（起始年份，未设置时等于当前年份）、`{year}`（当前年份）、`{years}`（`2025 - 2026`，同年为单个年份）。
+- 当前年份取构建时的年份；`footer.since` 不能大于当前年份（`qg build/serve` 启动校验会报错）。
+
 ## 自定义样式（SCSS）
 
 内置样式（主题变量、基础样式、callout）用 SCSS 编写，构建时用 LibSass 编译成 `public/static/style.css`。自定义入口是与配置文件同目录的 `custom.scss`（用 `--config` 时是配置所在目录；无配置时是当前工作目录），编译时自动 `@import` 内置变量与 mixin，并排在基础样式之后、主题变量输出之前。
@@ -121,7 +133,13 @@ $darkmode-tertiary: #99e9f2;
 - 编译使用 LibSass（Go 内置，无 Node 依赖），支持变量、嵌套、mixin、`@import`、map、`@each` 等；不支持 Dart Sass 的 `@use`/`@forward`/`sass:map` 模块语法，自定义文件里用 `@import` 和全局函数（`map-get` 等）。`custom.scss` 里可用 `@import` 引用同目录的其他 SCSS 文件。
 - 节点图颜色读取编译出的 CSS 变量，会自动跟随；Mermaid 使用内置 default/dark 主题，代码高亮使用 chroma 的 github/github-dark，需要时在 `custom.scss` 中覆盖对应类。
 - **用户静态文件**：配置文件同目录的 `static/` 目录会复制到 `public/static/`（覆盖同名内置文件），适合放字体、图片等。样式表位于 `/static/style.css`，所以字体 URL 相对 `/static/` 写，例如 `url("FZFWZhuZiAOldMinchoR.woff2")`；照搬 Quartz 的 `url("static/...")` 会解析成 `/static/static/...`。
-- `./qg serve` 会监听 vault 和 `custom.scss`，修改后自动重建；开发服务器的响应带 `Cache-Control: no-cache`，刷新即可看到新样式。
+- **自定义 `<head>`**：配置文件同目录的 `custom-head.html`（无配置时是当前工作目录）会原样插入每个页面的 `<head>`，位置在 `<meta name="generator">` 之后、内置字体链接之前。可放 `preconnect`、CDN 字体样式表、meta、统计脚本等，对标 Quartz 的 `head.tsx`。例如引用 CDN 字体：
+  ```html
+  <link rel="preconnect" href="https://cdn.example" crossorigin="anonymous">
+  <link rel="stylesheet" href="https://cdn.example/font/result.css">
+  ```
+  之后的 `font-family` 在 `custom.scss` 里用该 CDN 定义的字体名即可（CSS `@import` 也能加载字体 CSS，但 `preconnect` 只能放在这里）。
+- `./qg serve` 会监听 vault、`custom.scss` 和 `custom-head.html`，修改后自动重建；开发服务器的响应带 `Cache-Control: no-cache`，刷新即可看到新样式。
 
 ## URL 约定（对齐 Quartz v4）
 

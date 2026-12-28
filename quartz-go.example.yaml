@@ -65,10 +65,17 @@ explorer:
   include: []               # 可选白名单
   exclude: []               # 例如 ["assets"] 隐藏 assets 目录；["assets/**"] 按路径排除
 
+footer:
+  since: 2025               # 站点起始年份；0 或不写表示未设置
+  # content 留空时：设置了 since 渲染 "© 起始 - 当前"，否则保留内置 quartz-go 页脚
+  content: "© {since} - {year} ❤️ Yychi"   # 支持 {since} {year} {years}
+
 # 自定义样式不在配置里：把 custom.scss 放在本配置文件同目录，构建时与内置 SCSS
 # 一起编译为 static/style.css。可在其中覆盖主题变量、用 callout mixin 定义自定义 callout。
 # 自定义字体等静态文件放在本配置文件同目录的 static/ 下（会复制到 public/static/），
 # custom.scss 中按相对 /static/ 的路径引用，例如 url("myfont.woff2")。
+# 需要往 <head> 里加 preconnect、CDN 字体样式表、meta 等内容时，在本配置文件同目录放
+# custom-head.html，内容会原样插入每个页面的 <head>（对标 Quartz 的 head.tsx）。
 # 示例（写进 custom.scss）：
 #   $secondary: #0b7285;
 #   @include callout("idea", #f59e0b);

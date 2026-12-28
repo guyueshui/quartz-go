@@ -1003,9 +1003,16 @@ ul.toc-content.overflow .depth-6 { padding-left: 6rem; }
 footer {
   text-align: left;
   margin-bottom: 4rem;
-  opacity: 0.85;
   margin-top: 1rem;
+  color: var(--gray);
 }
+footer p,
+footer li,
+footer a,
+footer span {
+  color: var(--gray);
+}
+footer a:hover { color: var(--tertiary); }
 footer ul {
   list-style: none;
   margin: 0;

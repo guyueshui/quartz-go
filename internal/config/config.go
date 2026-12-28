@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -96,6 +97,10 @@ type Config struct {
 	// in the working directory when no config file is used) and is not set from
 	// YAML.
 	CustomSCSS string `yaml:"-"`
+	// CustomHead is an optional HTML fragment (custom-head.html next to the
+	// config file, or in the working directory when no config file is used)
+	// injected verbatim into every page's <head>. It is not set from YAML.
+	CustomHead string `yaml:"-"`
 	// UserStatic is an optional directory (static/ next to the config file, or
 	// in the working directory without a config) copied into public/static after
 	// the built-in assets. It is not set from YAML.
@@ -106,7 +111,18 @@ type Config struct {
 	Features   Features `yaml:"features"`
 	Graph      Graph    `yaml:"graph"`
 	Explorer   Explorer `yaml:"explorer"`
+	Footer     Footer   `yaml:"footer"`
 	Dev        Dev      `yaml:"dev"`
+}
+
+// Footer controls the site footer rendered at the bottom of every page.
+type Footer struct {
+	// Since is the site's start year. When zero it is treated as unset.
+	Since int `yaml:"since"`
+	// Content is an optional HTML fragment (placeholders: {since}, {year},
+	// {years}). When empty, a footer showing "© since - year" is used if
+	// Since is set; otherwise the built-in quartz-go footer is kept.
+	Content string `yaml:"content"`
 }
 
 // Default returns the built-in configuration.
@@ -119,6 +135,7 @@ func Default() *Config {
 		Vault:      ".",
 		Out:        "public",
 		CustomSCSS: "custom.scss",
+		CustomHead: "custom-head.html",
 		UserStatic: "static",
 		Publish: Publish{
 			Default: "include",
@@ -167,6 +184,9 @@ func (c *Config) resolvePaths(base string) {
 	if c.CustomSCSS != "" && !filepath.IsAbs(c.CustomSCSS) {
 		c.CustomSCSS = filepath.Clean(filepath.Join(base, c.CustomSCSS))
 	}
+	if c.CustomHead != "" && !filepath.IsAbs(c.CustomHead) {
+		c.CustomHead = filepath.Clean(filepath.Join(base, c.CustomHead))
+	}
 	if c.UserStatic != "" && !filepath.IsAbs(c.UserStatic) {
 		c.UserStatic = filepath.Clean(filepath.Join(base, c.UserStatic))
 	}
@@ -202,6 +222,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Markdown.RawHTML == "" {
 		c.Markdown.RawHTML = "allow"
+	}
+	if c.Footer.Since < 0 || c.Footer.Since > time.Now().Year() {
+		return fmt.Errorf("footer.since must be between 0 and %d, got %d", time.Now().Year(), c.Footer.Since)
 	}
 	return nil
 }

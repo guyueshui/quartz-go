@@ -119,6 +119,8 @@ type Site struct {
 	useMermaid       map[*ofm.Doc]bool
 	treeCache        map[string]string
 	edges            [][2]*ofm.Doc
+	extraHead        string
+	footerHTML       string
 
 	Stats *Stats
 }

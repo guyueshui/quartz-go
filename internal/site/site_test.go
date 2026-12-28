@@ -2,10 +2,12 @@ package site
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yychi/quartz-go/internal/config"
 )
@@ -415,5 +417,72 @@ func TestUserStatic(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(out, "static", "app.js")); err != nil {
 		t.Errorf("embedded static files should remain: %v", err)
+	}
+}
+
+func TestCustomHead(t *testing.T) {
+	vault := t.TempDir()
+	out := filepath.Join(t.TempDir(), "out")
+	head := filepath.Join(t.TempDir(), "custom-head.html")
+	link := `<link rel="stylesheet" href="https://cdn.example/font.css">`
+	if err := os.WriteFile(head, []byte(link), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, vault, map[string]string{"index.md": "# Home\n"})
+	cfg := config.Default()
+	cfg.Vault = vault
+	cfg.Out = out
+	cfg.CustomHead = head
+	if _, err := Build(cfg, out); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(out, "index.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(b)
+	if !strings.Contains(html, link) {
+		t.Error("custom head should be injected verbatim into <head>")
+	}
+	if strings.Index(html, link) > strings.Index(html, "</head>") {
+		t.Error("custom head should be inside <head>")
+	}
+}
+
+func TestCustomFooter(t *testing.T) {
+	now := time.Now().Year()
+	vault := t.TempDir()
+	writeFiles(t, vault, map[string]string{"index.md": "# Home\n"})
+	build := func(footer config.Footer) string {
+		t.Helper()
+		out := filepath.Join(t.TempDir(), "out")
+		cfg := config.Default()
+		cfg.Vault = vault
+		cfg.Out = out
+		cfg.Footer = footer
+		if _, err := Build(cfg, out); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(filepath.Join(out, "index.html"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+
+	if html := build(config.Footer{}); !strings.Contains(html, "Created with") {
+		t.Error("unconfigured footer should keep the built-in quartz-go footer")
+	}
+	if html := build(config.Footer{Since: now}); !strings.Contains(html, fmt.Sprintf("© %d", now)) {
+		t.Error("since == current year should render a single year")
+	}
+	if html := build(config.Footer{Since: now - 1}); !strings.Contains(html, fmt.Sprintf("© %d - %d", now-1, now)) {
+		t.Error("since only should render the year range")
+	}
+	if html := build(config.Footer{Since: now - 1, Content: "© {since} - {year} ❤️ Yychi"}); !strings.Contains(html, fmt.Sprintf("© %d - %d ❤️ Yychi", now-1, now)) {
+		t.Error("custom content should substitute {since} and {year}")
+	}
+	if html := build(config.Footer{Since: now - 1, Content: "{years} Yychi"}); !strings.Contains(html, fmt.Sprintf("%d - %d Yychi", now-1, now)) {
+		t.Error("custom content should substitute {years}")
 	}
 }

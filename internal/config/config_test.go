@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestShouldPublish(t *testing.T) {
@@ -97,6 +98,9 @@ func TestLoadCustomSCSSPath(t *testing.T) {
 	if want := filepath.Join(dir, "static"); cfg.UserStatic != want {
 		t.Errorf("UserStatic = %q, want %q", cfg.UserStatic, want)
 	}
+	if want := filepath.Join(dir, "custom-head.html"); cfg.CustomHead != want {
+		t.Errorf("CustomHead = %q, want %q", cfg.CustomHead, want)
+	}
 }
 
 func TestValidate(t *testing.T) {
@@ -107,5 +111,23 @@ func TestValidate(t *testing.T) {
 	c.Publish.Rules = []PublishRule{{Field: "x", Equals: true, Action: "maybe"}}
 	if err := c.Validate(); err == nil {
 		t.Error("expected error for invalid action")
+	}
+}
+
+func TestFooterSinceValidate(t *testing.T) {
+	c := Default()
+	c.Footer.Since = -1
+	if err := c.Validate(); err == nil {
+		t.Error("negative footer.since should be rejected")
+	}
+	c = Default()
+	c.Footer.Since = time.Now().Year() + 1
+	if err := c.Validate(); err == nil {
+		t.Error("future footer.since should be rejected")
+	}
+	c = Default()
+	c.Footer.Since = time.Now().Year()
+	if err := c.Validate(); err != nil {
+		t.Errorf("current year footer.since should be accepted: %v", err)
 	}
 }
