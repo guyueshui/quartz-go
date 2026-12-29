@@ -7,9 +7,9 @@ import (
 	"html/template"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -40,30 +40,57 @@ type PageData struct {
 	ArticleTitle string
 	CurrentSlug  string
 	Content      template.HTML
-	Breadcrumbs  []CrumbView
-	Headings     []TOCItem
-	Backlinks    []BacklinkGroupView
-	Properties   []PropertyRow
-	DateISO      string
-	DateText     string
-	ReadingTime  int
-	HasMeta      bool
-	TreeHTML     template.HTML
-	StaticURL    string
-	RootURL      string
-	HomeHref     string
-	ExtraHead    template.HTML
-	Footer       template.HTML
-	UseMath      bool
-	UseMermaid   bool
-	SPA          bool
-	GraphOn      bool
-	SearchOn     bool
+	// Listing is folder/tag listing markup rendered after the article.
+	Listing template.HTML
+	// Layout selects the body wrapper used by the page template:
+	// "" (article) is a markdown note, "listing" is a folder/tag page, and
+	// "widget" is a non-article page such as Canvas or Bases.
+	Layout      string
+	Breadcrumbs []CrumbView
+	Headings    []TOCItem
+	Backlinks   []BacklinkGroupView
+	Properties  []PropertyRow
+	DateISO     string
+	DateText    string
+	ReadingTime int
+	HasMeta     bool
+	TreeHTML    template.HTML
+	StaticURL   string
+	RootURL     string
+	HomeHref    string
+	BaseHref    string
+	ExtraHead   template.HTML
+	Footer      template.HTML
+	UseMath     bool
+	UseMermaid  bool
+	SPA         bool
+	GraphOn     bool
+	SearchOn    bool
 }
+
+const (
+	layoutArticle = ""
+	layoutListing = "listing"
+	layoutWidget  = "widget"
+)
 
 type pageJob struct {
 	slug string
 	data *PageData
+}
+
+const notFoundHTML = "<h1>404</h1>\n<p>Page not found.</p>\n"
+
+// renderedSite is the fully computed build output held in memory until every
+// page, stylesheet and index has been produced successfully. Only then is the
+// output directory touched, so a failed build keeps the previous site intact.
+type renderedSite struct {
+	jobs      []pageJob
+	pages     [][]byte
+	styles    string
+	chromaCSS string
+	graph     []byte
+	search    []byte
 }
 
 func (s *Site) renderAndEmit(outDir string) error {
@@ -71,17 +98,87 @@ func (s *Site) renderAndEmit(outDir string) error {
 	if err != nil {
 		return err
 	}
+	out, err := s.renderSite(tpl)
+	if err != nil {
+		return err
+	}
+	tEmit := time.Now()
+	if err := s.emitSite(outDir, out); err != nil {
+		return err
+	}
+	s.Stats.EmitDuration = time.Since(tEmit)
+	return nil
+}
+
+// renderSite performs every fallible render/compile step without touching the
+// output directory. Custom head/footer are loaded first because page data
+// embeds them.
+func (s *Site) renderSite(tpl *template.Template) (*renderedSite, error) {
+	if err := s.loadSiteChrome(); err != nil {
+		return nil, err
+	}
+	out := &renderedSite{}
+	// The graph must be built before pages are rendered: canvas rendering
+	// resolves links and appends extra edges as a side effect, which the
+	// original pipeline did not include in graph.json.
+	if s.Cfg.Features.GraphOn() {
+		graph, err := s.graphJSON()
+		if err != nil {
+			return nil, err
+		}
+		out.graph = graph
+	}
+	if s.Cfg.Features.SearchOn() {
+		search, err := s.searchIndexJSON()
+		if err != nil {
+			return nil, err
+		}
+		out.search = search
+	}
+
+	tRender := time.Now()
+	jobs, err := s.pageJobs()
+	if err != nil {
+		return nil, err
+	}
+	pages, err := renderPageJobs(tpl, jobs)
+	if err != nil {
+		return nil, err
+	}
+	s.Stats.RenderDuration = time.Since(tRender)
+
+	styles, err := s.compileStyles()
+	if err != nil {
+		return nil, err
+	}
+	chromaCSS, err := ofm.CodeCSS()
+	if err != nil {
+		return nil, err
+	}
+	out.jobs = jobs
+	out.pages = pages
+	out.styles = styles
+	out.chromaCSS = chromaCSS
+	return out, nil
+}
+
+// loadSiteChrome loads the optional custom head and builds the footer HTML.
+func (s *Site) loadSiteChrome() error {
 	s.extraHead = ""
 	if s.Cfg.CustomHead != "" {
-		if b, err := os.ReadFile(s.Cfg.CustomHead); err != nil {
-			if !os.IsNotExist(err) {
-				return fmt.Errorf("read custom head: %w", err)
-			}
-		} else {
-			s.extraHead = string(b)
+		head, err := readFileIfExists(s.Cfg.CustomHead)
+		if err != nil {
+			return fmt.Errorf("read custom head: %w", err)
 		}
+		s.extraHead = head
 	}
 	s.footerHTML = s.renderFooter()
+	return nil
+}
+
+// emitSite replaces the output directory with the rendered site. It runs only
+// after renderSite succeeded.
+func (s *Site) emitSite(outDir string, out *renderedSite) error {
 	if err := cleanOutDir(outDir, s.Cfg.Vault); err != nil {
 		return err
 	}
@@ -94,146 +191,55 @@ func (s *Site) renderAndEmit(outDir string) error {
 	if err := s.copyUserStatic(outDir); err != nil {
 		return err
 	}
-	styles, err := s.compileStyles()
-	if err != nil {
-		return err
-	}
-	if err := writeFile(filepath.Join(outDir, "static", "style.css"), []byte(styles)); err != nil {
-		return err
-	}
-	css, err := ofm.CodeCSS()
-	if err != nil {
-		return err
-	}
-	if err := writeFile(filepath.Join(outDir, "static", "chroma.css"), []byte(css)); err != nil {
+	if err := writeStyles(outDir, out.styles, out.chromaCSS); err != nil {
 		return err
 	}
 	// Useful when hosting on GitHub Pages so Jekyll does not touch the output.
 	_ = writeFile(filepath.Join(outDir, ".nojekyll"), nil)
-
-	if s.Cfg.Features.GraphOn() {
-		if err := s.writeGraph(outDir); err != nil {
+	if out.graph != nil {
+		if err := writeFile(filepath.Join(outDir, "graph.json"), out.graph); err != nil {
 			return err
 		}
 	}
-	if s.Cfg.Features.SearchOn() {
-		if err := s.writeSearchIndex(outDir); err != nil {
+	if out.search != nil {
+		if err := writeFile(filepath.Join(outDir, "static", "contentIndex.json"), out.search); err != nil {
 			return err
 		}
 	}
-
-	tRender := time.Now()
-	var jobs []pageJob
-
-	// Every folder gets a page, like Quartz's FolderPage emitter.
-	var synthFolders []*TreeNode
-	var synthPaths []string
-	var walkFolders func(n *TreeNode, prefix string)
-	walkFolders = func(n *TreeNode, prefix string) {
-		for _, c := range n.Children {
-			if !c.IsFolder {
-				continue
-			}
-			path := c.Name
-			if prefix != "" {
-				path = prefix + "/" + c.Name
-			}
-			if c.Slug == "" {
-				c.Slug = folderSlug(path)
-				synthFolders = append(synthFolders, c)
-				synthPaths = append(synthPaths, path)
-			}
-			walkFolders(c, path)
-		}
+	if err := writePageJobs(outDir, out.jobs, out.pages); err != nil {
+		return err
 	}
-	walkFolders(s.Root, "")
+	s.Stats.Pages = len(out.jobs)
+	s.copyReferencedAssets(outDir)
+	return nil
+}
 
-	for _, doc := range s.Published {
-		content, err := s.renderDocContent(doc, doc.Slug)
-		if err != nil {
-			s.warnf("render %s: %v", doc.RelPath, err)
-			continue
+// readFileIfExists returns the file contents, or "" when the file is absent.
+func readFileIfExists(path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
 		}
-		htmlContent := string(content)
-		if strings.HasSuffix(doc.Slug, "/index") {
-			if folder := findFolderNode(s.Root, doc.Slug); folder != nil {
-				parentPath := strings.TrimSuffix(doc.Slug, "/index")
-				htmlContent += "\n" + s.listingHTML(doc.Slug, parentPath, folder.Children)
-			}
-		}
-		jobs = append(jobs, pageJob{
-			slug: doc.Slug,
-			data: s.makePageData(doc.Slug, doc.Title, htmlContent, doc),
-		})
+		return "", err
 	}
+	return string(b), nil
+}
 
-	for i, node := range synthFolders {
-		path := synthPaths[i]
-		title := "Folder: " + path
-		data := s.makePageData(node.Slug, title, s.listingHTML(node.Slug, path, node.Children), nil)
-		data.ArticleTitle = title
-		data.Breadcrumbs = s.breadcrumbs(node.Slug, title, nil)
-		jobs = append(jobs, pageJob{slug: node.Slug, data: data})
+// writeStyles emits the compiled stylesheet next to the code theme.
+func writeStyles(outDir, styles, chromaCSS string) error {
+	if err := writeFile(filepath.Join(outDir, "static", "style.css"), []byte(styles)); err != nil {
+		return err
 	}
+	return writeFile(filepath.Join(outDir, "static", "chroma.css"), []byte(chromaCSS))
+}
 
-	// Optional canvas/base pages.
-	for _, ep := range s.ExtraPages {
-		var content string
-		var err error
-		switch ep.Kind {
-		case vault.KindCanvas:
-			content, err = s.renderCanvasPage(ep)
-		case vault.KindBase:
-			content, err = s.renderBasePage(ep)
-		default:
-			continue
-		}
-		if err != nil {
-			s.warnf("render %s: %v", ep.RelPath, err)
-			continue
-		}
-		data := s.makePageData(ep.Slug, ep.Title, content, nil)
-		data.ArticleTitle = ep.Title
-		data.Breadcrumbs = s.breadcrumbs(ep.Slug, ep.Title, nil)
-		jobs = append(jobs, pageJob{slug: ep.Slug, data: data})
-	}
-
-	// Tag pages.
-	for _, key := range s.TagOrder {
-		g := s.Tags[key]
-		content := s.docsListingHTML(g.Slug, g.Docs)
-		data := s.makePageData(g.Slug, "Tag: "+g.Name, content, nil)
-		data.ArticleTitle = "Tag: " + g.Name
-		data.Breadcrumbs = []CrumbView{
-			{Name: "Home", Href: slug.PageHref(g.Slug, "index")},
-			{Name: g.Name, Last: true},
-		}
-		jobs = append(jobs, pageJob{slug: g.Slug, data: data})
-	}
-
-	// Home page when there is no index.md yet.
-	if s.RootIndex == nil {
-		content := s.listingHTML("index", "", s.Root.Children)
-		jobs = append(jobs, pageJob{
-			slug: "index",
-			data: s.makePageData("index", s.Cfg.Site.Title, content, nil),
-		})
-	}
-
-	// 404 page.
-	jobs = append(jobs, pageJob{
-		slug: "404",
-		data: s.makePageData("404", "404", "<h1>404</h1>\n<p>Page not found.</p>\n", nil),
-	})
-
-	// Render pages in parallel.
+// renderPageJobs executes the note template for every job in parallel and
+// returns the rendered pages in job order.
+func renderPageJobs(tpl *template.Template, jobs []pageJob) ([][]byte, error) {
 	results := make([][]byte, len(jobs))
 	errs := make([]error, len(jobs))
-	workers := runtime.NumCPU()
-	if workers < 1 {
-		workers = 1
-	}
-	sem := make(chan struct{}, workers)
+	sem := make(chan struct{}, workerCount())
 	var wg sync.WaitGroup
 	for i := range jobs {
 		wg.Add(1)
@@ -252,21 +258,207 @@ func (s *Site) renderAndEmit(outDir string) error {
 	wg.Wait()
 	for _, err := range errs {
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
-	s.Stats.RenderDuration = time.Since(tRender)
+	return results, nil
+}
 
-	tEmit := time.Now()
+func writePageJobs(outDir string, jobs []pageJob, results [][]byte) error {
 	for i, j := range jobs {
 		outFile := filepath.Join(outDir, filepath.FromSlash(j.slug+".html"))
 		if err := writeFile(outFile, results[i]); err != nil {
 			return err
 		}
 	}
-	s.Stats.Pages = len(jobs)
+	return nil
+}
 
-	// Copy referenced attachments.
+// pageJobs assembles PageData for every page type. Folder slugs are resolved
+// first because listings and the explorer reference them. A note rendering
+// failure aborts the build.
+func (s *Site) pageJobs() ([]pageJob, error) {
+	folders := s.synthesizeFolderSlugs()
+	notes, err := s.notePageJobs()
+	if err != nil {
+		return nil, err
+	}
+	var jobs []pageJob
+	jobs = append(jobs, notes...)
+	jobs = append(jobs, s.folderPageJobs(folders)...)
+	jobs = append(jobs, s.extraPageJobs()...)
+	jobs = append(jobs, s.tagPageJobs()...)
+	if s.RootIndex == nil {
+		data := s.makePageData("index", s.Cfg.Site.Title, "", nil)
+		data.Layout = layoutListing
+		data.Listing = template.HTML(s.listingHTML("index", "", s.Root.Children))
+		jobs = append(jobs, pageJob{
+			slug: "index",
+			data: data,
+		})
+	}
+	jobs = append(jobs, pageJob{
+		slug: "404",
+		data: s.notFoundPageData(),
+	})
+	return jobs, nil
+}
+
+// notFoundPageData builds the 404 page. Its BaseHref lets the document be
+// served from any URL depth while still resolving relative assets from the
+// site root.
+func (s *Site) notFoundPageData() *PageData {
+	data := s.makePageData("404", "404", notFoundHTML, nil)
+	data.BaseHref = s.baseHref()
+	return data
+}
+
+// synthFolder is a folder without an index note, which gets a synthetic page.
+type synthFolder struct {
+	path string
+	node *TreeNode
+}
+
+// synthesizeFolderSlugs assigns an index slug to every folder that has no
+// index note and returns those folders in tree order.
+func (s *Site) synthesizeFolderSlugs() []synthFolder {
+	var synth []synthFolder
+	var walk func(n *TreeNode, prefix string)
+	walk = func(n *TreeNode, prefix string) {
+		for _, c := range n.Children {
+			if !c.IsFolder {
+				continue
+			}
+			path := joinFolderPath(prefix, c.Name)
+			if c.Slug == "" {
+				c.Slug = folderSlug(path)
+				synth = append(synth, synthFolder{path: path, node: c})
+			}
+			walk(c, path)
+		}
+	}
+	walk(s.Root, "")
+	return synth
+}
+
+// notePageJobs renders published notes, appending folder listings to index
+// notes. A note rendering failure aborts the build rather than silently
+// dropping the page.
+func (s *Site) notePageJobs() ([]pageJob, error) {
+	render := s.renderDocContent
+	if s.renderNote != nil {
+		render = s.renderNote
+	}
+	return s.buildNotePageJobs(render)
+}
+
+// buildNotePageJobs is notePageJobs with an injectable renderer so tests can
+// exercise the error path.
+func (s *Site) buildNotePageJobs(render func(*ofm.Doc, string) ([]byte, error)) ([]pageJob, error) {
+	jobs := make([]pageJob, 0, len(s.Published))
+	for _, doc := range s.Published {
+		content, err := render(doc, doc.Slug)
+		if err != nil {
+			return nil, fmt.Errorf("render %s: %w", doc.RelPath, err)
+		}
+		htmlContent := string(content)
+		listing := ""
+		if strings.HasSuffix(doc.Slug, "/index") {
+			if folder := findFolderNode(s.Root, doc.Slug); folder != nil {
+				parentPath := strings.TrimSuffix(doc.Slug, "/index")
+				listing = s.listingHTML(doc.Slug, parentPath, folder.Children)
+			}
+		}
+		data := s.makePageData(doc.Slug, doc.Title, htmlContent, doc)
+		if listing != "" {
+			data.Layout = layoutListing
+			data.Listing = template.HTML(listing)
+		}
+		jobs = append(jobs, pageJob{
+			slug: doc.Slug,
+			data: data,
+		})
+	}
+	return jobs, nil
+}
+
+func (s *Site) folderPageJobs(folders []synthFolder) []pageJob {
+	jobs := make([]pageJob, 0, len(folders))
+	for _, f := range folders {
+		title := "Folder: " + f.path
+		data := s.makePageData(f.node.Slug, title, "", nil)
+		data.Layout = layoutListing
+		data.Listing = template.HTML(s.listingHTML(f.node.Slug, f.path, f.node.Children))
+		jobs = append(jobs, pageJob{slug: f.node.Slug, data: s.withPageTitle(data, title)})
+	}
+	return jobs
+}
+
+// withPageTitle applies the heading/breadcrumb overrides used by pages whose
+// title does not come from markdown frontmatter.
+func (s *Site) withPageTitle(data *PageData, title string) *PageData {
+	data.ArticleTitle = title
+	data.Breadcrumbs = s.breadcrumbs(data.CurrentSlug, title, nil)
+	return data
+}
+
+func (s *Site) extraPageJobs() []pageJob {
+	jobs := make([]pageJob, 0, len(s.ExtraPages))
+	for _, ep := range s.ExtraPages {
+		content, ok, err := s.renderExtraContent(ep)
+		if err != nil {
+			s.warnf("render %s: %v", ep.RelPath, err)
+			continue
+		}
+		if !ok {
+			continue
+		}
+		data := s.makePageData(ep.Slug, ep.Title, content, nil)
+		data.Layout = layoutWidget
+		jobs = append(jobs, pageJob{slug: ep.Slug, data: s.withPageTitle(data, ep.Title)})
+	}
+	return jobs
+}
+
+// renderExtraContent renders the body of a canvas/base page. ok is false for
+// extra page kinds without a renderer.
+func (s *Site) renderExtraContent(ep *ExtraPage) (content string, ok bool, err error) {
+	switch ep.Kind {
+	case vault.KindCanvas:
+		content, err = s.renderCanvasPage(ep)
+		return content, true, err
+	case vault.KindBase:
+		content, err = s.renderBasePage(ep)
+		return content, true, err
+	default:
+		return "", false, nil
+	}
+}
+
+func (s *Site) tagPageJobs() []pageJob {
+	jobs := make([]pageJob, 0, len(s.TagOrder))
+	for _, key := range s.TagOrder {
+		g := s.Tags[key]
+		title := "Tag: " + g.Name
+		data := s.makePageData(g.Slug, title, "", nil)
+		data.Layout = layoutListing
+		data.Listing = template.HTML(s.docsListingHTML(g.Slug, g.Docs))
+		data.ArticleTitle = title
+		data.Breadcrumbs = []CrumbView{
+			{Name: "Home", Href: slug.PageHref(g.Slug, "index")},
+			{Name: g.Name, Last: true},
+		}
+		jobs = append(jobs, pageJob{slug: g.Slug, data: data})
+	}
+	if data := s.tagIndexPageData(); data != nil {
+		jobs = append(jobs, pageJob{slug: tagIndexSlug, data: data})
+	}
+	return jobs
+}
+
+// copyReferencedAssets copies every attachment referenced by a page into the
+// output tree.
+func (s *Site) copyReferencedAssets(outDir string) {
 	rels := make([]string, 0, len(s.ReferencedAssets))
 	for rel := range s.ReferencedAssets {
 		rels = append(rels, rel)
@@ -285,8 +477,6 @@ func (s *Site) renderAndEmit(outDir string) error {
 		copied++
 	}
 	s.Stats.AssetsCopied = copied
-	s.Stats.EmitDuration = time.Since(tEmit)
-	return nil
 }
 
 // renderDocContent renders a note's markdown for the page at pageSlug. When the
@@ -307,8 +497,7 @@ func (s *Site) makePageData(pageSlug, pageTitle, htmlContent string, doc *ofm.Do
 	var headings []TOCItem
 	var bl []BacklinkGroupView
 	var props []PropertyRow
-	var articleTitle string
-	var crumbs []CrumbView
+	articleTitle := ""
 	useMath, useMermaid := false, false
 	desc := s.Cfg.Site.Description
 	if doc != nil {
@@ -321,15 +510,11 @@ func (s *Site) makePageData(pageSlug, pageTitle, htmlContent string, doc *ofm.Do
 		if d := frontmatterDescription(doc); d != "" {
 			desc = d
 		}
-		if s.Cfg.Features.SearchOn() {
-			// search index is written separately
-		}
 	}
 	if strings.HasPrefix(pageSlug, "tags/") {
 		articleTitle = pageTitle
 	}
-	crumbs = s.breadcrumbs(pageSlug, articleTitle, doc)
-	iso, dateText, minutes, hasMeta := contentMeta(doc)
+	iso, dateText, minutes, hasMeta := s.contentMeta(doc)
 	graphOn := s.Cfg.Features.GraphOn() && doc != nil
 	return &PageData{
 		SiteTitle:    s.Cfg.Site.Title,
@@ -339,7 +524,7 @@ func (s *Site) makePageData(pageSlug, pageTitle, htmlContent string, doc *ofm.Do
 		ArticleTitle: articleTitle,
 		CurrentSlug:  pageSlug,
 		Content:      template.HTML(htmlContent),
-		Breadcrumbs:  crumbs,
+		Breadcrumbs:  s.breadcrumbs(pageSlug, articleTitle, doc),
 		Headings:     headings,
 		Backlinks:    bl,
 		Properties:   props,
@@ -411,6 +596,31 @@ func rootURL(pageSlug string) string {
 	return root + "/"
 }
 
+// baseHref returns the root-relative URL prefix of the deployed site, taken
+// from the path portion of Site.BaseURL. It always starts and ends with "/";
+// an empty or host-only BaseURL yields "/".
+func (s *Site) baseHref() string {
+	raw := strings.TrimSpace(s.Cfg.Site.BaseURL)
+	if raw == "" {
+		return "/"
+	}
+	prefix := raw
+	if u, err := url.Parse(raw); err == nil {
+		prefix = u.Path
+	}
+	prefix = strings.TrimSpace(prefix)
+	if prefix == "" || prefix == "/" {
+		return "/"
+	}
+	if !strings.HasPrefix(prefix, "/") {
+		prefix = "/" + prefix
+	}
+	if !strings.HasSuffix(prefix, "/") {
+		prefix += "/"
+	}
+	return prefix
+}
+
 func (s *Site) backlinksView(currentSlug string, doc *ofm.Doc) []BacklinkGroupView {
 	entries := s.Backlinks[doc]
 	if len(entries) == 0 {
@@ -477,6 +687,15 @@ func (s *Site) treeHTML(pageSlug string) string {
 
 const folderChevronSVG = `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="5 8 14 8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="svg-icon right-triangle"><polyline points="6 9 12 15 18 9"></polyline></svg>`
 
+// joinFolderPath joins a folder prefix and child name into a slash-separated
+// folder path.
+func joinFolderPath(prefix, name string) string {
+	if prefix == "" {
+		return name
+	}
+	return prefix + "/" + name
+}
+
 // folderSlug returns the index slug for a folder path.
 func folderSlug(path string) string {
 	if path == "" {
@@ -495,10 +714,7 @@ func buildTreeHTML(root *TreeNode, currentSlug string) string {
 	walk = func(n *TreeNode, prefix string) {
 		for _, c := range n.Children {
 			if c.IsFolder {
-				path := c.Name
-				if prefix != "" {
-					path = prefix + "/" + c.Name
-				}
+				path := joinFolderPath(prefix, c.Name)
 				slugTarget := c.Slug
 				if slugTarget == "" {
 					slugTarget = folderSlug(path)
@@ -563,9 +779,11 @@ func findFolderNode(root *TreeNode, pageSlug string) *TreeNode {
 // ------------------------------------------------------------- listings
 
 type listEntry struct {
-	title string
-	slug  string
-	doc   *ofm.Doc
+	title    string
+	slug     string
+	doc      *ofm.Doc
+	relPath  string // vault-relative path (folder path or extra page path)
+	isFolder bool
 }
 
 func (s *Site) listingHTML(currentSlug, parentPath string, children []*TreeNode) string {
@@ -575,25 +793,22 @@ func (s *Site) listingHTML(currentSlug, parentPath string, children []*TreeNode)
 	var entries []listEntry
 	for _, c := range children {
 		if c.IsFolder {
-			path := c.Name
-			if parentPath != "" {
-				path = parentPath + "/" + c.Name
-			}
-			es := c.Slug
-			if es == "" {
-				es = folderSlug(path)
+			path := joinFolderPath(parentPath, c.Name)
+			slugTarget := c.Slug
+			if slugTarget == "" {
+				slugTarget = folderSlug(path)
 			}
 			title := c.Name
 			if c.IndexDoc != nil && c.IndexDoc.Title != "" {
 				title = c.IndexDoc.Title
 			}
-			entries = append(entries, listEntry{title: title, slug: es, doc: c.IndexDoc})
+			entries = append(entries, listEntry{title: title, slug: slugTarget, doc: c.IndexDoc, relPath: path, isFolder: true})
 			continue
 		}
 		if c.Doc != nil {
 			entries = append(entries, listEntry{title: c.Doc.Title, slug: c.Doc.Slug, doc: c.Doc})
 		} else if c.Extra != nil {
-			entries = append(entries, listEntry{title: c.Extra.Title, slug: c.Extra.Slug})
+			entries = append(entries, listEntry{title: c.Extra.Title, slug: c.Extra.Slug, relPath: c.RelPath})
 		}
 	}
 	n := len(entries)
@@ -601,56 +816,56 @@ func (s *Site) listingHTML(currentSlug, parentPath string, children []*TreeNode)
 	if n == 1 {
 		label = "1 item under this folder."
 	}
-	var b strings.Builder
-	b.WriteString(`<div class="page-listing"><p>`)
-	b.WriteString(label)
-	b.WriteString(`</p><div><ul class="section-ul">`)
-	for _, e := range entries {
-		writeListingDoc(&b, currentSlug, e.title, e.slug, e.doc)
-	}
-	b.WriteString(`</ul></div></div>`)
-	return b.String()
+	return s.renderListing(currentSlug, label, entries)
 }
 
 func (s *Site) docsListingHTML(currentSlug string, docs []*ofm.Doc) string {
 	if len(docs) == 0 {
 		return ""
 	}
-	n := len(docs)
-	label := fmt.Sprintf("%d items with this tag.", n)
-	if n == 1 {
+	entries := make([]listEntry, len(docs))
+	for i, d := range docs {
+		entries[i] = listEntry{title: d.Title, slug: d.Slug, doc: d, relPath: d.RelPath}
+	}
+	label := fmt.Sprintf("%d items with this tag.", len(entries))
+	if len(entries) == 1 {
 		label = "1 item with this tag."
 	}
+	return s.renderListing(currentSlug, label, entries)
+}
+
+// renderListing wraps the shared listing markup around a count label and its
+// entries.
+func (s *Site) renderListing(currentSlug, label string, entries []listEntry) string {
 	var b strings.Builder
 	b.WriteString(`<div class="page-listing"><p>`)
 	b.WriteString(label)
 	b.WriteString(`</p><div><ul class="section-ul">`)
-	for _, d := range docs {
-		writeListingDoc(&b, currentSlug, d.Title, d.Slug, d)
+	for _, e := range entries {
+		s.writeListingDoc(&b, currentSlug, e)
 	}
 	b.WriteString(`</ul></div></div>`)
 	return b.String()
 }
 
-func writeListingDoc(b *strings.Builder, currentSlug, title, targetSlug string, doc *ofm.Doc) {
+func (s *Site) writeListingDoc(b *strings.Builder, currentSlug string, e listEntry) {
 	b.WriteString(`<li class="section-li"><div class="section"><p class="meta">`)
-	if doc != nil {
-		if t, ok := noteDate(doc); ok {
-			b.WriteString(`<time datetime="`)
-			b.WriteString(t.UTC().Format("2006-01-02T15:04:05.000Z"))
-			b.WriteString(`">`)
-			b.WriteString(t.Format("Jan 02, 2006"))
-			b.WriteString(`</time>`)
-		}
+	if t, ok := s.listingDate(e); ok {
+		iso, display := noteDateStrings(t)
+		b.WriteString(`<time datetime="`)
+		b.WriteString(iso)
+		b.WriteString(`">`)
+		b.WriteString(display)
+		b.WriteString(`</time>`)
 	}
 	b.WriteString(`</p><div class="desc"><h3><a class="internal internal-link" href="`)
-	b.WriteString(stdhtml.EscapeString(slug.PageHref(currentSlug, targetSlug)))
+	b.WriteString(stdhtml.EscapeString(slug.PageHref(currentSlug, e.slug)))
 	b.WriteString(`">`)
-	b.WriteString(stdhtml.EscapeString(title))
+	b.WriteString(stdhtml.EscapeString(e.title))
 	b.WriteString(`</a></h3></div>`)
-	if doc != nil && len(doc.Tags) > 0 {
+	if e.doc != nil && len(e.doc.Tags) > 0 {
 		b.WriteString(`<ul class="tags">`)
-		for _, t := range doc.Tags {
+		for _, t := range e.doc.Tags {
 			b.WriteString(`<li><a class="internal internal-link tag-link" href="`)
 			b.WriteString(stdhtml.EscapeString(slug.PageHref(currentSlug, "tags/"+slug.TagSlug(t))))
 			b.WriteString(`">`)
@@ -660,6 +875,58 @@ func writeListingDoc(b *strings.Builder, currentSlug, title, targetSlug string, 
 		b.WriteString(`</ul>`)
 	}
 	b.WriteString(`</div></li>`)
+}
+
+// listingDate returns the date for a listing entry. Folder entries without an
+// index note have no document of their own; matching Quartz's folder pages,
+// they take the most recent date of the notes inside them.
+func (s *Site) listingDate(e listEntry) (time.Time, bool) {
+	if e.doc != nil {
+		return s.noteDate(e.doc)
+	}
+	if e.isFolder && e.relPath != "" {
+		return s.latestFolderDate(e.relPath)
+	}
+	if e.relPath != "" {
+		if t, ok := s.GitTimes[e.relPath]; ok {
+			return t, true
+		}
+		if t, ok := s.FileTimes[e.relPath]; ok {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
+func (s *Site) latestFolderDate(folder string) (time.Time, bool) {
+	prefix := strings.TrimSuffix(filepath.ToSlash(folder), "/") + "/"
+	var latest time.Time
+	for _, doc := range s.Published {
+		if !strings.HasPrefix(doc.RelPath, prefix) {
+			continue
+		}
+		if t, ok := s.noteDate(doc); ok && t.After(latest) {
+			latest = t
+		}
+	}
+	if latest.IsZero() {
+		for rel, t := range s.GitTimes {
+			if strings.HasPrefix(rel, prefix) && t.After(latest) {
+				latest = t
+			}
+		}
+	}
+	if latest.IsZero() {
+		for rel, t := range s.FileTimes {
+			if strings.HasPrefix(rel, prefix) && t.After(latest) {
+				latest = t
+			}
+		}
+	}
+	if latest.IsZero() {
+		return time.Time{}, false
+	}
+	return latest, true
 }
 
 // ------------------------------------------------------------- filesystem

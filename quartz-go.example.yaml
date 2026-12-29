@@ -6,7 +6,8 @@ site:
   title: learn2live
   description: 个人笔记
   # baseUrl 可带子路径，例如 https://yychi.github.io/learn2live
-  # 站内链接本身是相对路径，因此不依赖此值；它用于后续的 canonical/sitemap/RSS。
+  # 站内链接本身是相对路径，因此不依赖此值；它用于后续的 canonical/sitemap/RSS，
+  # 并且深层路径的 404 页会用其路径前缀作为 <base href>：子路径部署时请务必设置。
   baseUrl: https://example.com/learn2live
   lang: zh-CN
   author: yychi

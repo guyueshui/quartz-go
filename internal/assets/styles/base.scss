@@ -226,7 +226,7 @@ a.external .external-icon > path { fill: var(--dark); }
   width: 100%;
   color: var(--gray);
 }
-.search > .search-button > p { display: inline; color: var(--gray); text-wrap: unset; }
+.search > .search-button > .search-button-text { display: inline; color: var(--gray); text-wrap: unset; line-height: 1.6rem; }
 .search > .search-button svg {
   cursor: pointer;
   width: 18px;
@@ -265,6 +265,12 @@ a.external .external-icon > path { fill: var(--dark); }
 .search > .search-container > .search-space[data-preview="true"] {
   grid-template-columns: #{"min(30%, 450px)"} minmax(0, 1fr);
   grid-template-areas: "input input" "results preview";
+}
+/* Search returned nothing: the preview column is hidden, so let the
+   "No results." card use the full width instead of the results column. */
+.search > .search-container > .search-space[data-preview="true"]:not(.display-results) {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "input" "results";
 }
 @media (max-width: 1200px) {
   .search > .search-container > .search-space { width: 90%; }
@@ -453,6 +459,11 @@ a.external .external-icon > path { fill: var(--dark); }
 :root[reader-mode="on"] .sidebar.right { opacity: 0; transition: opacity 0.2s; }
 :root[reader-mode="on"] .sidebar.left:hover,
 :root[reader-mode="on"] .sidebar.right:hover { opacity: 1; }
+@media (max-width: 800px) {
+  /* On mobile the left sidebar is the top bar holding search, theme and
+     reader-mode controls; hiding it in reader mode traps the user. */
+  :root[reader-mode="on"] .sidebar.left { opacity: 1; }
+}
 
 /* ---------- explorer ---------- */
 .explorer {
@@ -484,8 +495,9 @@ button.mobile-explorer, button.desktop-explorer, .title-button {
   color: var(--dark);
   display: flex;
   align-items: center;
+  font-family: inherit;
 }
-button.desktop-explorer h2 { font-size: 1rem; display: inline-block; margin: 0; font-family: var(--bodyFont); font-weight: 600; }
+button.desktop-explorer .explorer-title { font-size: 1rem; display: inline-block; margin: 0; font-family: inherit; font-weight: 600; }
 .explorer-content {
   list-style: none;
   overflow: hidden;
@@ -602,6 +614,7 @@ li:has(> .folder-outer:not(.open)) > .folder-container > .folder-icon > svg { tr
   padding: 0;
   line-height: normal;
 }
+.breadcrumb-element[aria-current="page"] { color: var(--secondary); font-weight: 600; }
 .article-title { margin: 2rem 0 0 0; }
 
 /* Quartz 5 properties panel */
@@ -667,8 +680,7 @@ li:has(> .folder-outer:not(.open)) > .folder-container > .folder-icon > svg { tr
 .content-meta[show-comma="true"] > *:not(:last-child)::after { content: ","; }
 
 /* ---------- markdown ---------- */
-article h1, article h2, article h3, article h4, article h5, article h6,
-article thead {
+h1, h2, h3, h4, h5, h6, thead {
   font-family: var(--headerFont);
   color: var(--dark);
   font-weight: revert;
@@ -780,7 +792,7 @@ code {
   transition: 0.2s;
   cursor: pointer;
 }
-.clipboard-button > svg { fill: var(--light); filter: contrast(0.3); }
+.clipboard-button > svg { fill: currentColor; }
 .clipboard-button:hover { cursor: pointer; border-color: var(--secondary); }
 .clipboard-button:focus { outline: 0; }
 pre:hover > .clipboard-button { opacity: 1; transition: 0.2s; }
@@ -958,7 +970,7 @@ button.toc-header {
   padding: 0;
   display: flex;
 }
-button.toc-header h3 { margin: 0; font-size: 1rem; display: inline-block; }
+button.toc-header .toc-title { margin: 0; font-size: 1rem; display: inline-block; font-weight: 700; }
 button.toc-header .fold { opacity: 0.8; margin-left: 0.5rem; transition: transform 0.3s; }
 button.toc-header.collapsed .fold { transform: rotate(-90deg); }
 ul.toc-content.overflow {
@@ -977,7 +989,7 @@ ul.toc-content.overflow > li > a {
   transition: opacity 0.5s, color 0.3s;
   font-weight: 400;
 }
-ul.toc-content.overflow > li > a.in-view { opacity: 0.75; }
+ul.toc-content.overflow > li > a.in-view { opacity: 1; }
 ul.toc-content.overflow .depth-0 { padding-left: 0; }
 ul.toc-content.overflow .depth-1 { padding-left: 1rem; }
 ul.toc-content.overflow .depth-2 { padding-left: 2rem; }
@@ -1052,6 +1064,8 @@ li.section-li a.tag-link {
   margin: 0 0.1rem;
 }
 li.section-li a.tag-link { font-weight: 400; font-size: 0.85em; line-height: 1.4rem; }
+/* tags/index: each tag group is an h2 carrying its tag link + item count. */
+.tag-index-count { color: var(--gray); font-size: 0.85rem; font-weight: 400; white-space: nowrap; }
 @media (max-width: 600px) {
   li.section-li > .section > .tags { display: none; }
   li.section-li > .section { grid-template-columns: fit-content(8em) 1fr; }
@@ -1214,6 +1228,29 @@ li.section-li a.tag-link { font-weight: 400; font-size: 0.85em; line-height: 1.4
 
 /* ---------- Obsidian Bases ---------- */
 .bases-page { width: 100%; }
+.bases-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin: 1rem 0 0.25rem;
+  padding-bottom: 0.35rem;
+  border-bottom: 1px solid var(--lightgray);
+}
+.bases-tab {
+  font-family: var(--bodyFont);
+  font-size: 0.9rem;
+  line-height: 1.4;
+  color: var(--gray);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 0.3rem 0.7rem;
+  cursor: pointer;
+}
+.bases-tab:hover { color: var(--dark); background: var(--lightgray); }
+.bases-tab:focus-visible { outline: 2px solid var(--secondary); outline-offset: 1px; }
+.bases-tab.is-active { color: var(--secondary); background: var(--highlight); border-color: var(--lightgray); font-weight: 600; }
+.bases-view[hidden] { display: none; }
 .bases-view { margin: 1.5rem 0; }
 .bases-view-name { font-size: 1.12rem; margin: 1rem 0 0.5rem; }
 .bases-table-container { overflow-x: auto; border: 1px solid var(--lightgray); border-radius: 5px; }

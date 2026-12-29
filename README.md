@@ -25,7 +25,7 @@ built 857 pages (469 notes, 469 published, 271 assets copied) in 801ms
 - **链接**：按路径/后缀/文件名/别名解析（同目录优先 → 最短路径 → 字典序），输出 broken / ambiguous / unpublished 报告；未发布目标显示为不可点击文本。
 - **图**：构建期生成 `graph.json`（节点=页面、边=去重后的链接对、度、顶层目录分组、初始布局）；客户端用 **d3-force 实时力模拟**（电荷斥力 + 弹簧 + 碰撞 + 中心引力）：拖拽节点用 `fx/fy` 钉住并加热模拟（邻接节点随之运动），松手解除钉住、节点被弹簧拉回并继续冷却；加载时带收敛动效；Canvas 2D 渲染（hover 高亮邻接、点击导航、拖拽、滚轮缩放、平移、双击适配）；右侧栏局部图（1 跳）+ 全局图浮层（Esc/点背景关闭）。
 - **反向链接**：页面底部按来源分组显示上下文片段；嵌入与嵌入型 Markdown 链接都计入（去重、跳过自引用）。
-- **站点**：Quartz v4 风格 URL（见下）；输出 `slug.html`、目录页（`folder/index.md` 内容 + 子页列表）、标签页、自动首页、404、`.nojekyll`、静态资源；响应式三栏布局（explorer / 正文 / TOC）、暗色模式、SPA 局部导航（无 JS 退化）；**悬停预览**（对标 Quartz popover）、**页内节点图**（右侧栏局部图 + 全屏全局图浮层，Quartz 风格）、KaTeX 0.19.2、Mermaid 13、d3 7.9.2 与样式内嵌进二进制。
+- **站点**：Quartz v4 风格 URL（见下）；输出 `slug.html`、目录页（`folder/index.md` 内容 + 子页列表）、标签页与 `/tags/` 标签索引页、自动首页、404、`.nojekyll`、静态资源；响应式三栏布局（explorer / 正文 / TOC）、暗色模式、SPA 局部导航（无 JS 退化）；**悬停预览**（对标 Quartz popover）、**页内节点图**（右侧栏局部图 + 全屏全局图浮层，Quartz 风格）、KaTeX 0.19.2、Mermaid 13、d3 7.9.2 与样式内嵌进二进制。
 - **CLI**：`qg build`、`qg doctor`、`qg serve`（含 fsnotify watch 重建）、`qg version`；`--profile`、`--json-report`。
 
 尚未实现（按里程碑）：
@@ -71,7 +71,7 @@ features:
 - `.canvas`：Obsidian Canvas JSON 只读渲染（text/file/link/group 节点、边与颜色、内嵌笔记/媒体/PDF），支持平移缩放与全屏。
 - `.base`：Bases YAML 子集（table/cards/list 视图、filters、formulas、order、sort、limit）。
 - Markdown 笔记中的 ```` ```base ```` 代码块按 Base YAML 渲染为视图（需要 `bases: true`；关闭时保持普通代码块）。
-- `![[File.base]]` 与 `![[File.base#View]]` 嵌入 Base 文件并可选视图。
+- `![[File.base]]` 与 `![[File.base#View]]` 嵌入 Base 文件并可选视图；多个视图时默认只显示第一个视图，并通过页内标签切换（由前端 JS 处理；无 JS 时仅首个视图可见）。
 
 ## Explorer 过滤（对标 Quartz Explorer filterFn）
 
@@ -146,7 +146,7 @@ $darkmode-tertiary: #99e9f2;
 - 文件路径 → slug：保留大小写与中文；空白→`-`、`&`→`-and-`、`%`→`-percent`、去掉 `?`/`#`；`.md`/`.html` 扩展名去掉；`_index` 归一为 `index`。
 - 页面输出为 `<slug>.html`；`index.md`/`folder/index.md` 对应 `index.html` / `folder/index.html`（URL 上表现为 `/` 与 `/folder/`）。
 - 站内链接是相对路径且省略 `.html`，由服务器把 `/path` 映射到 `path.html` 或 `path/index.html`。子路径部署天然可用（相对链接会带上当前子路径）。
-- 静态托管：GitHub Pages 等支持无扩展名映射；Nginx 需配置 `try_files $uri $uri.html $uri/ =404;`。`baseUrl`（可带子路径）留给后续 sitemap/canonical 使用。
+- 静态托管：GitHub Pages 等支持无扩展名映射；Nginx 需配置 `try_files $uri $uri.html $uri/ =404;`。`baseUrl` 可带子路径，留给后续 sitemap/canonical 使用；同时深层路径的 404 页面会用它路径部分作为 `<base href>`（未设置时为 `/`），所以子路径部署（如 `https://example.com/quartz/`）时请把 `baseUrl` 设为包含该子路径，否则深层 404 的 CSS/JS 会解析错误。`./qg serve` 本地以站点根路径提供页面，自动把 404 的 base 改写为 `/`。
 
 ## 包结构
 

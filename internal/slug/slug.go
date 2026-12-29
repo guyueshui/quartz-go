@@ -6,6 +6,7 @@ package slug
 
 import (
 	"path"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -61,10 +62,7 @@ func Simplify(s string) string {
 	if s == "index" {
 		return "/"
 	}
-	if strings.HasSuffix(s, "/index") {
-		s = s[:len(s)-len("index")] // keep trailing "/" removed below
-		s = strings.TrimSuffix(s, "/")
-	}
+	s = strings.TrimSuffix(s, "/index")
 	s = strings.Trim(s, "/")
 	if s == "" {
 		return "/"
@@ -79,7 +77,10 @@ func PathToRoot(pageSlug string) string {
 	if n <= 0 {
 		return "."
 	}
-	return strings.Repeat("../", n)[:3*n-1]
+	if n == 1 {
+		return ".."
+	}
+	return strings.Repeat("../", n-1) + ".."
 }
 
 // IsFolderSlug reports whether target is represented by a trailing slash.
@@ -197,30 +198,19 @@ func (s *Slugger) Slug(text string) string {
 	if base == "" {
 		base = "section"
 	}
+	if s.used == nil {
+		s.used = map[string]int{}
+	}
 	if _, ok := s.used[base]; !ok {
 		s.used[base] = 0
 		return base
 	}
-	for {
-		s.used[base]++
-		cand := base + "-" + itoa(s.used[base])
+	for n := s.used[base] + 1; ; n++ {
+		cand := base + "-" + strconv.Itoa(n)
 		if _, ok := s.used[cand]; !ok {
+			s.used[base] = n
 			s.used[cand] = 0
 			return cand
 		}
 	}
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var buf [20]byte
-	i := len(buf)
-	for n > 0 {
-		i--
-		buf[i] = byte('0' + n%10)
-		n /= 10
-	}
-	return string(buf[i:])
 }

@@ -1,0 +1,637 @@
+/* quartz-go front-end: interactive node graph (local sidebar + global overlay).
+ *
+ * GraphView owns one canvas: a d3-force simulation (when d3 is available)
+ * drawn manually so that colors follow the CSS theme variables. The module
+ * loads static/graph.json lazily, lazily loads d3 for pages that arrive via
+ * SPA navigation, and tears old views down before a page swap.
+ */
+(function () {
+  'use strict';
+
+  var QG = window.__qg || (window.__qg = {});
+  var util = QG.util;
+
+  var views = [];
+  var graphDataPromise = null;
+  var d3Promise = null;
+  var VISITED_KEY = 'graph-visited';
+
+  function cssVar(name, fallback) {
+    return util.cssVar(name, fallback);
+  }
+
+  function getVisited() {
+    var raw = util.storageGet(VISITED_KEY);
+    if (!raw) return new Set();
+    try { return new Set(JSON.parse(raw)); } catch (e) { return new Set(); }
+  }
+
+  function addVisited(slug) {
+    if (!slug) return;
+    try {
+      var v = getVisited();
+      v.add(slug);
+      util.storageSet(VISITED_KEY, JSON.stringify(Array.from(v)));
+    } catch (e) {}
+  }
+
+  function nodeRadius(idx, data) {
+    var deg = data.nodes[idx].degree || 0;
+    return 2 + Math.sqrt(deg);
+  }
+
+  // ------------------------------------------------ view (one canvas)
+  // GraphView runs a live d3-force simulation; dragging pins a node with
+  // fx/fy (heating the simulation), releasing lets the springs pull it back.
+  function GraphView(canvas, data, subset, current, opts) {
+    opts = opts || {};
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d');
+    this.data = data;
+    this.subset = subset;
+    this.current = current;
+    this.isGlobal = !!opts.global;
+    this.set = {};
+    for (var s = 0; s < subset.length; s++) this.set[subset[s]] = true;
+    this.links = [];
+    for (var i = 0; i < data.links.length; i++) {
+      var l = data.links[i];
+      if (this.set[l.source] && this.set[l.target]) this.links.push(l);
+    }
+    this.scale = 1;
+    this.tx = 0;
+    this.ty = 0;
+    this.baseScale = 1;
+    this.hover = -1;
+    this.drag = null;
+    this.pan = null;
+    this.userMovedView = false;
+    this.autoFit = true;
+
+    var self = this;
+    var canvasW = canvas.clientWidth || 1150;
+    var canvasH = canvas.clientHeight || 720;
+
+    // Global graph: run the simulation directly in canvas pixel space with a
+    // radial force (Quartz's enableRadial). The build-time layout is only used
+    // as a starting shape, scaled into the canvas, so nodes keep readable
+    // spacing at zoom 1 instead of being squeezed by an auto-fit overview.
+    var gScale = 1, gCX = 0, gCY = 0;
+    if (this.isGlobal) {
+      var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (var gi = 0; gi < subset.length; gi++) {
+        var gn = data.nodes[subset[gi]];
+        if (gn.x < minX) minX = gn.x;
+        if (gn.x > maxX) maxX = gn.x;
+        if (gn.y < minY) minY = gn.y;
+        if (gn.y > maxY) maxY = gn.y;
+      }
+      if (isFinite(minX)) {
+        gCX = (minX + maxX) / 2;
+        gCY = (minY + maxY) / 2;
+        gScale = Math.min(
+          (canvasW * 0.8) / Math.max(1, maxX - minX),
+          (canvasH * 0.8) / Math.max(1, maxY - minY)
+        );
+        if (!isFinite(gScale) || gScale <= 0) gScale = 1;
+      }
+    }
+
+    this.simNodes = {};
+    var simNodeList = [];
+    for (var j = 0; j < subset.length; j++) {
+      var idx = subset[j];
+      var n = data.nodes[idx];
+      var x, y;
+      if (this.isGlobal) {
+        x = (n.x - gCX) * gScale;
+        y = (n.y - gCY) * gScale;
+      } else {
+        var angle = (2 * Math.PI * j) / Math.max(1, subset.length);
+        var radius = 30 + 11 * Math.sqrt(subset.length);
+        x = Math.cos(angle) * radius;
+        y = Math.sin(angle) * radius;
+      }
+      var sn = { idx: idx, x: x, y: y, vx: 0, vy: 0 };
+      this.simNodes[idx] = sn;
+      simNodeList.push(sn);
+    }
+    this.simNodeList = simNodeList;
+    var simLinks = [];
+    for (var k = 0; k < this.links.length; k++) {
+      simLinks.push({
+        source: this.simNodes[this.links[k].source],
+        target: this.simNodes[this.links[k].target]
+      });
+    }
+
+    if (window.d3 && window.d3.forceSimulation) {
+      // Quartz Graph parameters: repelForce 0.5 (-50 charge), linkDistance 30,
+      // centerForce 0.3 (local) / 0.2 (global) and a radial force for the
+      // global graph (enableRadial). Slightly stronger repulsion keeps the
+      // 400+ tag nodes from collapsing into dense clusters at overview zoom.
+      var charge = this.isGlobal ? -80 : -50;
+      var tagNode = function (id) { return (id || '').indexOf('tags/') === 0; };
+      var linkDistance = this.isGlobal ? function (l) {
+        // hub nodes (tags with many notes) get longer spokes so their
+        // neighbours do not pile into one dense flower.
+        var a = self.data.nodes[l.source.idx];
+        var b = self.data.nodes[l.target.idx];
+        var hub = tagNode(a.id) ? a : (tagNode(b.id) ? b : null);
+        if (!hub) return 34;
+        return 34 + Math.min(30, Math.sqrt(hub.degree || 0) * 3.5);
+      } : 30;
+      var sim = window.d3.forceSimulation(simNodeList)
+        .force('link', window.d3.forceLink(simLinks).distance(linkDistance).strength(1))
+        .force('charge', window.d3.forceManyBody().strength(charge))
+        .force('collide', window.d3.forceCollide().radius(function (d) { return nodeRadius(d.idx, self.data) + 2; }).iterations(3))
+        .force('x', window.d3.forceX(0).strength(this.isGlobal ? 0.15 : 0.3))
+        .force('y', window.d3.forceY(0).strength(this.isGlobal ? 0.15 : 0.3))
+        .on('tick', function () {
+          if (self.autoFit && !self.userMovedView && !self.drag) self.fit();
+          self.draw();
+        })
+        .on('end', function () {
+          if (self.autoFit && !self.userMovedView && !self.drag) self.fit();
+          self.draw();
+        });
+      if (this.isGlobal && window.d3.forceRadial) {
+        var ringRadius = (Math.min(canvasW, canvasH) / 2) * 0.76;
+        sim.force('radial', window.d3.forceRadial(ringRadius, 0, 0).strength(0.2));
+      }
+      this.sim = sim;
+      this.fit();
+      sim.alpha(1).restart();
+    } else {
+      this.sim = null;
+      this.fit();
+    }
+    this._bind();
+    this.draw();
+  }
+
+  GraphView.prototype.stop = function () {
+    if (this.sim) this.sim.stop();
+  };
+
+  GraphView.prototype.start = function () {
+    if (this.sim) this.sim.alpha(Math.max(this.sim.alpha(), 0.4)).restart();
+  };
+
+  GraphView.prototype.fit = function () {
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (var i = 0; i < this.simNodeList.length; i++) {
+      var sn = this.simNodeList[i];
+      if (sn.x < minX) minX = sn.x;
+      if (sn.x > maxX) maxX = sn.x;
+      if (sn.y < minY) minY = sn.y;
+      if (sn.y > maxY) maxY = sn.y;
+    }
+    if (!isFinite(minX)) return;
+    var w = this.canvas.clientWidth || 240;
+    var h = this.canvas.clientHeight || 200;
+    var pad = this.isGlobal ? 44 : 20;
+    var bw = Math.max(1, maxX - minX);
+    var bh = Math.max(1, maxY - minY);
+    var s = Math.min((w - 2 * pad) / bw, (h - 2 * pad) / bh);
+    if (!isFinite(s) || s <= 0) s = 1;
+    s = Math.max(0.02, Math.min(6, s));
+    this.scale = s;
+    this.baseScale = s;
+    this.tx = w / 2 - ((minX + maxX) / 2) * s;
+    this.ty = h / 2 - ((minY + maxY) / 2) * s;
+  };
+
+  GraphView.prototype.pick = function (x, y) {
+    for (var i = 0; i < this.subset.length; i++) {
+      var idx = this.subset[i];
+      var sn = this.simNodes[idx];
+      var px = sn.x * this.scale + this.tx;
+      var py = sn.y * this.scale + this.ty;
+      var r = nodeRadius(idx, this.data) + 4;
+      var dx = x - px;
+      var dy = y - py;
+      if (dx * dx + dy * dy <= r * r) return idx;
+    }
+    return -1;
+  };
+
+  GraphView.prototype.open = function (idx) {
+    var n = this.data.nodes[idx];
+    if (!n) return;
+    var href = util.baseRoot() + (n.url || '');
+    if (util.isSPA() && window.__qgNavigate) {
+      window.__qgNavigate(href, true);
+    } else {
+      window.location.href = href;
+    }
+  };
+
+  GraphView.prototype._bind = function () {
+    var self = this;
+    var canvas = this.canvas;
+
+    function local(e) {
+      var r = canvas.getBoundingClientRect();
+      return [e.clientX - r.left, e.clientY - r.top];
+    }
+
+    function toWorld(x, y) {
+      return [(x - self.tx) / self.scale, (y - self.ty) / self.scale];
+    }
+
+    canvas.addEventListener('pointerdown', function (e) {
+      if (e.button !== 0) return;
+      var p = local(e);
+      var hit = self.pick(p[0], p[1]);
+      if (hit >= 0) {
+        var sn = self.simNodes[hit];
+        self.drag = { idx: hit, moved: false, sx: e.clientX, sy: e.clientY, node: sn };
+        if (self.sim) {
+          sn.fx = sn.x;
+          sn.fy = sn.y;
+          self.sim.alphaTarget(0.9).restart();
+        }
+      } else {
+        self.pan = { sx: e.clientX, sy: e.clientY, tx: self.tx, ty: self.ty };
+        self.userMovedView = true;
+      }
+      try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+      e.preventDefault();
+    });
+
+    canvas.addEventListener('pointermove', function (e) {
+      if (self.drag) {
+        var d = self.drag;
+        if (Math.abs(e.clientX - d.sx) + Math.abs(e.clientY - d.sy) > 4) d.moved = true;
+        var p = local(e);
+        var w = toWorld(p[0], p[1]);
+        if (self.sim) {
+          d.node.fx = w[0];
+          d.node.fy = w[1];
+        } else {
+          d.node.x = w[0];
+          d.node.y = w[1];
+          self.draw();
+        }
+        return;
+      }
+      if (self.pan) {
+        self.tx = self.pan.tx + (e.clientX - self.pan.sx);
+        self.ty = self.pan.ty + (e.clientY - self.pan.sy);
+        self.draw();
+        return;
+      }
+      var q = local(e);
+      var hit = self.pick(q[0], q[1]);
+      if (hit !== self.hover) {
+        self.hover = hit;
+        canvas.style.cursor = hit >= 0 ? 'pointer' : 'grab';
+        self.draw();
+      }
+    });
+
+    function releaseNode() {
+      if (!self.drag) return;
+      var d = self.drag;
+      if (self.sim) {
+        d.node.fx = null;
+        d.node.fy = null;
+        self.sim.alphaTarget(0);
+      }
+      return d;
+    }
+
+    canvas.addEventListener('pointerup', function (e) {
+      var d = releaseNode();
+      if (d) {
+        self.drag = null;
+        if (!d.moved) self.open(d.idx);
+      }
+      if (self.pan) self.pan = null;
+      try { canvas.releasePointerCapture(e.pointerId); } catch (err) {}
+    });
+    canvas.addEventListener('pointercancel', function (e) {
+      releaseNode();
+      self.drag = null;
+      self.pan = null;
+      try { canvas.releasePointerCapture(e.pointerId); } catch (err) {}
+    });
+
+    canvas.addEventListener('pointerleave', function () {
+      if (self.drag || self.pan) return;
+      if (self.hover >= 0) {
+        self.hover = -1;
+        canvas.style.cursor = 'grab';
+        self.draw();
+      }
+    });
+
+    canvas.addEventListener('wheel', function (e) {
+      e.preventDefault();
+      var p = local(e);
+      var factor = Math.exp(-e.deltaY * 0.0015);
+      factor = Math.max(0.5, Math.min(2, factor));
+      var ns = Math.max(0.02, Math.min(20, self.scale * factor));
+      var k = ns / self.scale;
+      self.tx = p[0] - (p[0] - self.tx) * k;
+      self.ty = p[1] - (p[1] - self.ty) * k;
+      self.scale = ns;
+      self.userMovedView = true;
+      self.draw();
+    }, { passive: false });
+
+    canvas.addEventListener('dblclick', function () {
+      self.userMovedView = false;
+      self.fit();
+      self.draw();
+    });
+  };
+
+  GraphView.prototype.draw = function () {
+    var canvas = this.canvas;
+    var w = canvas.clientWidth;
+    var h = canvas.clientHeight;
+    if (!w || !h) return;
+    var dpr = window.devicePixelRatio || 1;
+    var pw = Math.round(w * dpr);
+    var ph = Math.round(h * dpr);
+    if (canvas.width !== pw || canvas.height !== ph) {
+      canvas.width = pw;
+      canvas.height = ph;
+    }
+    var ctx = this.ctx;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    var gray = cssVar('--gray', '#727272');
+    var secondary = cssVar('--secondary', '#284b63');
+    var lightgray = cssVar('--lightgray', '#e5e5e5');
+    var dark = cssVar('--dark', '#2b2b2b');
+    var bg = cssVar('--light', '#faf8f8');
+    var tertiary = cssVar('--tertiary', '#587971');
+
+    var self = this;
+    var data = this.data;
+    var subset = this.subset;
+    var hover = this.hover;
+    // Nodes scale with the view transform (like Quartz's Pixi stage). Local
+    // graphs normalise against their fit scale; the global graph's world is
+    // already in canvas pixels, so the absolute zoom is used.
+    var radiusScale = this.isGlobal ? this.scale : (this.baseScale ? this.scale / this.baseScale : 1);
+    var neigh = null;
+    if (hover >= 0) {
+      neigh = {};
+      neigh[hover] = true;
+      var adj = data.adj[hover] || [];
+      for (var k = 0; k < adj.length; k++) {
+        if (this.set[adj[k]]) neigh[adj[k]] = true;
+      }
+    }
+
+    var pos = function (i) {
+      var sn = self.simNodes[i];
+      return [sn.x * self.scale + self.tx, sn.y * self.scale + self.ty];
+    };
+
+    // links: lightgray by default, gray for edges of the hovered node; the
+    // rest drop to 20% alpha (Quartz's renderLinks).
+    ctx.lineWidth = 1;
+    for (var li = 0; li < this.links.length; li++) {
+      var l = this.links[li];
+      var a = pos(l.source);
+      var b = pos(l.target);
+      var highlight = hover >= 0 && (l.source === hover || l.target === hover);
+      ctx.strokeStyle = highlight ? gray : lightgray;
+      ctx.globalAlpha = hover < 0 ? 1 : (highlight ? 1 : 0.2);
+      ctx.beginPath();
+      ctx.moveTo(a[0], a[1]);
+      ctx.lineTo(b[0], b[1]);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    // nodes: current page = secondary, visited or tag nodes = tertiary, else gray
+    var visited = getVisited();
+    var dimOthers = this.isGlobal; // Quartz's focusOnHover only for global graph
+    var screenPos = {};
+    var screenRad = {};
+    for (var si = 0; si < subset.length; si++) {
+      var idx = subset[si];
+      var n = data.nodes[idx];
+      var p = pos(idx);
+      var r = nodeRadius(idx, data) * radiusScale;
+      screenPos[idx] = p;
+      screenRad[idx] = r;
+      ctx.globalAlpha = (hover >= 0 && dimOthers && !neigh[idx]) ? 0.2 : 1;
+      ctx.beginPath();
+      ctx.arc(p[0], p[1], r, 0, Math.PI * 2);
+      var isTag = (n.id || '').indexOf('tags/') === 0;
+      var fill;
+      if (isTag) fill = bg;
+      else if (idx === this.current) fill = secondary;
+      else if (visited.has(data.nodes[idx].id)) fill = tertiary;
+      else fill = gray;
+      ctx.fillStyle = fill;
+      ctx.fill();
+      if (isTag) {
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = tertiary;
+        ctx.stroke();
+      }
+    }
+    ctx.globalAlpha = 1;
+
+    // labels: hidden by default like Quartz. The hovered node always shows
+    // its title (centered above, slightly larger); zooming in fades all labels
+    // in: alpha = (zoom - 1) / 3.75, clamped to [0, 1].
+    var zoomK = this.baseScale ? this.scale / this.baseScale : 1;
+    var zoomAlpha = Math.max(0, Math.min(1, (zoomK - 1) / 3.75));
+    if (zoomAlpha > 0 || hover >= 0) {
+      var fontFamily = cssVar('--bodyFont', 'sans-serif');
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      for (var sj = 0; sj < subset.length; sj++) {
+        var j = subset[sj];
+        var isHover = j === hover;
+        var alpha = isHover ? 1 : zoomAlpha;
+        if (alpha <= 0.01) continue;
+        var pj = screenPos[j];
+        if (!pj) continue;
+        var label = data.nodes[j].title || data.nodes[j].id;
+        ctx.font = (isHover ? '600 ' : '') + (isHover ? 14 : 12.5) + 'px ' + fontFamily;
+        // Anchor the label to the node's world position, exactly like Quartz:
+        // no clamping to the canvas edge, so labels pan/zoom off-screen with
+        // their node and are only partially visible near the viewport border.
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = (j === this.current) ? secondary : dark;
+        ctx.fillText(label, pj[0], pj[1] - screenRad[j] - 5);
+      }
+    }
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    ctx.globalAlpha = 1;
+  };
+
+  // ------------------------------------------------------------ data
+  function loadGraphData() {
+    if (graphDataPromise) return graphDataPromise;
+    graphDataPromise = fetch(util.baseRoot() + 'graph.json')
+      .then(function (res) {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      })
+      .then(function (data) {
+        if (!data || !data.nodes) throw new Error('bad graph');
+        var n = data.nodes.length;
+        var adj = new Array(n);
+        for (var i = 0; i < n; i++) adj[i] = [];
+        for (var j = 0; j < data.links.length; j++) {
+          var l = data.links[j];
+          adj[l.source].push(l.target);
+          adj[l.target].push(l.source);
+        }
+        data.adj = adj;
+        return data;
+      })
+      .catch(function () {
+        graphDataPromise = null;
+        return null;
+      });
+    return graphDataPromise;
+  }
+
+  // Pages without a graph panel (folder/tag/canvas/base/404) do not include the
+  // d3 script. When SPA navigation then lands on a note, the graph panel exists
+  // but window.d3 does not, which would leave the simulation uninitialised
+  // (dragging would move only the dragged node). Load d3 lazily in that case.
+  function ensureD3() {
+    if (window.d3 && window.d3.forceSimulation) return Promise.resolve();
+    if (d3Promise) return d3Promise;
+    d3Promise = util.loadScript(util.baseStatic() + 'd3.min.js').catch(function () {
+      d3Promise = null;
+    });
+    return d3Promise;
+  }
+
+  function setupPanel(panel, data) {
+    var byId = {};
+    for (var i = 0; i < data.nodes.length; i++) byId[data.nodes[i].id] = i;
+    var slug = document.body.dataset.slug || '';
+    addVisited(slug);
+    var current = byId.hasOwnProperty(slug) ? byId[slug] : -1;
+
+    var localCanvas = panel.querySelector('.graph-container canvas');
+    var localWrap = localCanvas ? localCanvas.parentElement : null;
+    if (localCanvas && current >= 0) {
+      var subset = [current];
+      var seen = {};
+      seen[current] = true;
+      var adj = data.adj[current] || [];
+      for (var k = 0; k < adj.length; k++) {
+        if (!seen[adj[k]]) {
+          seen[adj[k]] = true;
+          subset.push(adj[k]);
+        }
+      }
+      var view = new GraphView(localCanvas, data, subset, current, {});
+      views.push(view);
+      view.draw();
+    } else if (localWrap) {
+      localWrap.style.display = 'none';
+    }
+
+    var overlay = panel.querySelector('.global-graph-outer');
+    var globalBtn = panel.querySelector('.global-graph-icon');
+    if (!overlay || !globalBtn) return;
+    var allIdx = null;
+    var globalView = null;
+
+    function openGlobal() {
+      if (!allIdx) {
+        allIdx = [];
+        for (var n = 0; n < data.nodes.length; n++) allIdx.push(n);
+      }
+      // A position:sticky sidebar creates a stacking context; reparent the
+      // overlay to <body> so it covers the whole page (Quartz layer order).
+      if (overlay.parentElement !== document.body) document.body.appendChild(overlay);
+      overlay.classList.add('active');
+      if (!globalView) {
+        var c = overlay.querySelector('.global-graph-container canvas');
+        globalView = new GraphView(c, data, allIdx, current, { global: true });
+        views.push(globalView);
+      } else {
+        globalView.start();
+      }
+    }
+
+    function closeGlobal() {
+      overlay.classList.remove('active');
+      if (globalView) {
+        globalView.stop();
+        if (globalView.hover >= 0) {
+          globalView.hover = -1;
+          globalView.draw();
+        }
+      }
+      panel.__qgCloseGlobal = null;
+    }
+
+    globalBtn.addEventListener('click', openGlobal);
+    overlay.addEventListener('mousedown', function (e) {
+      if (e.target === overlay) closeGlobal();
+    });
+    panel.__qgCloseGlobal = closeGlobal;
+  }
+
+  function stopAll() {
+    for (var i = 0; i < views.length; i++) {
+      if (views[i].stop) views[i].stop();
+    }
+    views = [];
+  }
+
+  // Re-initialised after every page swap.
+  function initGraphs() {
+    stopAll();
+    if (document.body.dataset.graph !== 'true') return;
+    var panel = document.querySelector('.graph');
+    if (!panel) return;
+    loadGraphData().then(function (data) {
+      if (!panel.isConnected) return;
+      if (!data) {
+        panel.style.display = 'none';
+        return;
+      }
+      return ensureD3().then(function () {
+        if (!panel.isConnected) return;
+        setupPanel(panel, data);
+      });
+    });
+  }
+
+  function redraw() {
+    for (var i = 0; i < views.length; i++) views[i].draw();
+  }
+
+  // One-time document/window listeners (Escape closes the global graph overlay).
+  function init() {
+    window.addEventListener('resize', redraw);
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape') return;
+      var panel = document.querySelector('.graph');
+      if (panel && panel.__qgCloseGlobal) panel.__qgCloseGlobal();
+      else {
+        var overlay = document.querySelector('.global-graph-outer.active');
+        if (overlay) overlay.classList.remove('active');
+      }
+    });
+  }
+
+  QG.graph = {
+    init: init,
+    initGraphs: initGraphs,
+    redraw: redraw,
+    stopAll: stopAll
+  };
+})();

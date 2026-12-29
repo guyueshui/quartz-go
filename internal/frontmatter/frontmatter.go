@@ -9,53 +9,56 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// Result is the outcome of Split. When Has is false, Body is the full source
+// (with a leading UTF-8 BOM removed) so callers can render it as markdown.
 type Result struct {
 	Data map[string]any
 	Body []byte
 	Has  bool
 }
 
+var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
+
 // Split extracts a leading YAML frontmatter block. If the block is missing or
 // malformed, Has is false and the full source is returned as Body. Malformed
 // YAML returns a non-nil error together with the unmodified body, allowing
 // callers to warn and continue.
 func Split(src []byte) (Result, error) {
-	src = bytes.TrimPrefix(src, []byte{0xEF, 0xBB, 0xBF})
-	res := Result{Body: src}
+	src = bytes.TrimPrefix(src, utf8BOM)
 	if !startsWithDelimiter(src) {
-		return res, nil
+		return Result{Body: src}, nil
 	}
 	rest := src[firstLineLen(src):]
-	// Find closing "---" line.
-	search := rest
-	offset := 0
-	for {
-		line, n := nextLine(search)
-		if n == 0 {
-			return res, nil
+	yml, body, ok := closingDelimiter(rest)
+	if !ok {
+		return Result{Body: src}, nil
+	}
+	data := map[string]any{}
+	if len(bytes.TrimSpace(yml)) > 0 {
+		if err := yaml.Unmarshal(yml, &data); err != nil {
+			return Result{Body: src}, fmt.Errorf("yaml: %w", err)
 		}
+	}
+	if data == nil {
+		data = map[string]any{}
+	}
+	return Result{Data: data, Body: body, Has: true}, nil
+}
+
+// closingDelimiter finds the first "---" line in rest (the text after the
+// opening delimiter). It returns the YAML between the delimiters and the body
+// after the closing line.
+func closingDelimiter(rest []byte) (yml, body []byte, ok bool) {
+	offset := 0
+	for search := rest; len(search) > 0; {
+		line, n := nextLine(search)
 		if isDelimiter(line) {
-			yml := rest[:offset]
-			body := rest[offset+n:]
-			res.Has = true
-			res.Body = body
-			data := map[string]any{}
-			if len(bytes.TrimSpace(yml)) > 0 {
-				if err := yaml.Unmarshal(yml, &data); err != nil {
-					res.Has = false
-					res.Body = src
-					return res, fmt.Errorf("yaml: %w", err)
-				}
-			}
-			if data == nil {
-				data = map[string]any{}
-			}
-			res.Data = data
-			return res, nil
+			return rest[:offset], rest[offset+n:], true
 		}
 		offset += n
 		search = search[n:]
 	}
+	return nil, nil, false
 }
 
 func firstLineLen(b []byte) int {
@@ -81,7 +84,7 @@ func isDelimiter(line []byte) bool {
 	return strings.TrimRight(string(line), "\r \t") == "---"
 }
 
-// StringsFrom accepts a YAML string or list return it as a string slice.
+// StringsFrom accepts a YAML string or list and returns it as a string slice.
 func StringsFrom(v any) []string {
 	switch x := v.(type) {
 	case nil:
@@ -114,19 +117,7 @@ func StringsFrom(v any) []string {
 
 // GetString returns a trimmed scalar string for a frontmatter key.
 func GetString(data map[string]any, key string) string {
-	if data == nil {
-		return ""
-	}
-	v, ok := data[key]
-	if !ok {
-		for k, vv := range data {
-			if strings.EqualFold(k, key) {
-				v = vv
-				ok = true
-				break
-			}
-		}
-	}
+	v, ok := lookup(data, key)
 	if !ok || v == nil {
 		return ""
 	}
@@ -143,16 +134,23 @@ func GetString(data map[string]any, key string) string {
 
 // Exists reports whether key is present in frontmatter.
 func Exists(data map[string]any, key string) bool {
+	_, ok := lookup(data, key)
+	return ok
+}
+
+// lookup finds key in frontmatter data, falling back to a case-insensitive
+// match because Obsidian property names are case-insensitive.
+func lookup(data map[string]any, key string) (any, bool) {
 	if data == nil {
-		return false
+		return nil, false
 	}
-	if _, ok := data[key]; ok {
-		return true
+	if v, ok := data[key]; ok {
+		return v, true
 	}
-	for k := range data {
+	for k, v := range data {
 		if strings.EqualFold(k, key) {
-			return true
+			return v, true
 		}
 	}
-	return false
+	return nil, false
 }

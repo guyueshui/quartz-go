@@ -19,15 +19,8 @@ func (p *wikiLinkParser) Trigger() []byte { return []byte{'[', '!'} }
 
 func (p *wikiLinkParser) Parse(parent ast.Node, block text.Reader, pc parser.Context) ast.Node {
 	line, _ := block.PeekLine()
-	embed := false
-	var start int
-	switch {
-	case len(line) >= 2 && line[0] == '[' && line[1] == '[':
-		start = 2
-	case len(line) >= 3 && line[0] == '!' && line[1] == '[' && line[2] == '[':
-		start = 3
-		embed = true
-	default:
+	start, embed, ok := wikiLinkOpen(line)
+	if !ok {
 		return nil
 	}
 	end := bytes.Index(line[start:], []byte("]]"))
@@ -44,6 +37,18 @@ func (p *wikiLinkParser) Parse(parent ast.Node, block text.Reader, pc parser.Con
 	}
 	block.Advance(start + end + 2)
 	return &WikiLink{Target: target, Anchor: anchor, Alias: alias, Embed: embed, Raw: raw}
+}
+
+// wikiLinkOpen recognises the "[[" / "![[" opener and returns the index at
+// which the link content starts.
+func wikiLinkOpen(line []byte) (start int, embed bool, ok bool) {
+	switch {
+	case len(line) >= 2 && line[0] == '[' && line[1] == '[':
+		return 2, false, true
+	case len(line) >= 3 && line[0] == '!' && line[1] == '[' && line[2] == '[':
+		return 3, true, true
+	}
+	return 0, false, false
 }
 
 // splitWikiContent splits "target#anchor|alias". A backslash-escaped pipe
@@ -76,16 +81,36 @@ func (p *tagParser) Parse(parent ast.Node, block text.Reader, pc parser.Context)
 	if len(line) < 2 || line[0] != '#' {
 		return nil
 	}
-	for n := parent; n != nil; n = n.Parent() {
-		switch n.Kind() {
-		case ast.KindHeading, ast.KindLink, ast.KindImage, ast.KindAutoLink:
-			return nil
-		}
+	if insideNonTagContext(parent) {
+		return nil
 	}
 	if !tagBoundary(block.PrecendingCharacter()) {
 		return nil
 	}
-	rest := line[1:]
+	name, ok := scanTagName(line[1:])
+	if !ok {
+		return nil
+	}
+	block.Advance(1 + len(name))
+	return &Tag{Name: name}
+}
+
+// insideNonTagContext reports whether n is nested in a node whose text must
+// not be reinterpreted as tags (headings, links and images).
+func insideNonTagContext(n ast.Node) bool {
+	for ; n != nil; n = n.Parent() {
+		switch n.Kind() {
+		case ast.KindHeading, ast.KindLink, ast.KindImage, ast.KindAutoLink:
+			return true
+		}
+	}
+	return false
+}
+
+// scanTagName consumes tag characters at the start of rest and returns the
+// normalised tag name. Names must contain at least one non-digit character and
+// must not end in "/".
+func scanTagName(rest []byte) (string, bool) {
 	i := 0
 	for i < len(rest) {
 		r, w := utf8.DecodeRune(rest[i:])
@@ -95,14 +120,13 @@ func (p *tagParser) Parse(parent ast.Node, block text.Reader, pc parser.Context)
 		i += w
 	}
 	if i == 0 {
-		return nil
+		return "", false
 	}
 	name := strings.TrimRight(string(rest[:i]), "/")
 	if name == "" || !hasNonDigit(name) {
-		return nil
+		return "", false
 	}
-	block.Advance(1 + len(name))
-	return &Tag{Name: name}
+	return name, true
 }
 
 func tagBoundary(r rune) bool {
@@ -160,18 +184,31 @@ func (p *mathParser) Parse(parent ast.Node, block text.Reader, pc parser.Context
 		return nil
 	}
 	if line[1] == '$' {
-		rest := line[2:]
-		end := indexUnescaped(rest, "$$")
-		if end < 0 {
-			return nil
-		}
-		content := string(rest[:end])
-		if strings.TrimSpace(content) == "" {
-			return nil
-		}
-		block.Advance(2 + end + 2)
-		return &Math{Value: content, Display: true}
+		return parseDisplayMath(block, line)
 	}
+	return parseInlineMath(block, line)
+}
+
+// parseDisplayMath parses single-line `$$...$$`; multi-line blocks are handled
+// by mathBlockParser.
+func parseDisplayMath(block text.Reader, line []byte) ast.Node {
+	rest := line[2:]
+	end := indexUnescaped(rest, "$$")
+	if end < 0 {
+		return nil
+	}
+	content := string(rest[:end])
+	if strings.TrimSpace(content) == "" {
+		return nil
+	}
+	block.Advance(2 + end + 2)
+	return &Math{Value: content, Display: true}
+}
+
+// parseInlineMath parses `$...$` within a single line. The closing '$' must not
+// follow whitespace or precede a digit, and a leading whitespace after the
+// opening '$' disqualifies the span.
+func parseInlineMath(block text.Reader, line []byte) ast.Node {
 	first, _ := utf8.DecodeRune(line[1:])
 	if unicode.IsSpace(first) {
 		return nil
@@ -206,12 +243,13 @@ func (p *mathParser) Parse(parent ast.Node, block text.Reader, pc parser.Context
 }
 
 func indexUnescaped(b []byte, needle string) int {
-	for i := 0; i+len(needle) <= len(b); i++ {
+	nb := []byte(needle)
+	for i := 0; i+len(nb) <= len(b); i++ {
 		if b[i] == '\\' {
 			i++
 			continue
 		}
-		if string(b[i:i+len(needle)]) == needle {
+		if bytes.HasPrefix(b[i:], nb) {
 			return i
 		}
 	}

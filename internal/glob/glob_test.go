@@ -27,3 +27,55 @@ func TestMatch(t *testing.T) {
 		}
 	}
 }
+
+func TestMatchNormalizesLeadingDotSlash(t *testing.T) {
+	if !Match("./notes/a.md", "notes/a.md") {
+		t.Error("./notes/a.md should match notes/a.md")
+	}
+	if !Match("./**/*.md", "notes/a.md") {
+		t.Error("./**/*.md should match notes/a.md")
+	}
+}
+
+func TestMatchInvalidRegexFallsBackToLiteral(t *testing.T) {
+	// [z-a] is a valid glob character class but an invalid regexp range, so the
+	// pattern falls back to a literal match. The leading "./" must be stripped
+	// before the fallback, exactly as it is for successfully compiled patterns.
+	if !Match("[z-a].md", "[z-a].md") {
+		t.Error("[z-a].md should literally match [z-a].md")
+	}
+	if !Match("./[z-a].md", "[z-a].md") {
+		t.Error("./[z-a].md should literally match [z-a].md")
+	}
+	if Match("[z-a].md", "z.md") {
+		t.Error("[z-a].md should not match z.md")
+	}
+	// Repeat to exercise the compiled-pattern cache.
+	if !Match("./[z-a].md", "[z-a].md") {
+		t.Error("cached fallback pattern should still match")
+	}
+}
+
+func TestMatchRel(t *testing.T) {
+	cases := []struct {
+		pattern, rel string
+		want         bool
+	}{
+		{"secret.md", "secret.md", true},
+		{"secret.md", "a/b/secret.md", true}, // bare names match the base at any depth
+		{"*.md", "a/b.md", true},
+		{"notes/*.md", "notes/a.md", true},
+		{"notes/*.md", "other/notes/a.md", false}, // patterns with a slash are anchored
+		{"notes/**", "notes/private/a.md", true},
+		{"notes/**", "notes", false},
+		{"  notes/**  ", "notes/a.md", true}, // surrounding whitespace is ignored
+		{"notes/", "notes/a.md", false},      // one trailing slash is dropped
+		{"", "notes/a.md", false},
+		{"life/亲子/**", "life/亲子/诗盎礼单.md", true},
+	}
+	for _, c := range cases {
+		if got := MatchRel(c.pattern, c.rel); got != c.want {
+			t.Errorf("MatchRel(%q, %q) = %v, want %v", c.pattern, c.rel, got, c.want)
+		}
+	}
+}

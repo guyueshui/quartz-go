@@ -3,7 +3,6 @@ package site
 import (
 	"encoding/json"
 	"math"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -45,86 +44,16 @@ func nodeURL(slug string) string {
 
 func (s *Site) buildGraph() *GraphData {
 	g := &GraphData{Nodes: make([]GraphNode, 0, len(s.Published))}
-	idx := make(map[*ofm.Doc]int, len(s.Published))
+	docIdx := make(map[*ofm.Doc]int, len(s.Published))
 	for _, d := range s.Published {
-		idx[d] = len(g.Nodes)
-		group := ""
-		if i := strings.IndexByte(d.RelPath, '/'); i > 0 {
-			group = d.RelPath[:i]
-		}
-		g.Nodes = append(g.Nodes, GraphNode{
-			ID:    d.Slug,
-			Title: d.Title,
-			URL:   nodeURL(d.Slug),
-			Group: group,
-		})
+		docIdx[d] = len(g.Nodes)
+		g.Nodes = append(g.Nodes, graphNodeFor(d.Slug, d.Title, d.RelPath))
 	}
 
-	// Tag nodes + doc→tag edges, mirroring Quartz's Graph showTags option
-	// (on by default): each tag becomes a "tags/<tag>" node, its label is
-	// "#<tag>", and every note tagged with it is linked to it.
-	var tagEdges [][2]int
-	if s.Cfg.Graph.ShowTagsOn() {
-		excluded := map[string]bool{}
-		for _, t := range s.Cfg.Graph.RemoveTags {
-			t = strings.TrimPrefix(strings.TrimSpace(t), "#")
-			if t == "" {
-				continue
-			}
-			excluded[strings.ToLower(t)] = true
-			excluded[strings.ToLower(slug.TagSlug(t))] = true
-		}
-		tagIndex := map[string]int{}
-		var tagIDs []string
-		for _, d := range s.Published {
-			for _, t := range d.Tags {
-				key := strings.ToLower(t)
-				if excluded[key] || excluded[strings.ToLower(slug.TagSlug(t))] {
-					continue
-				}
-				id := "tags/" + slug.TagSlug(t)
-				if id == "tags/" || id == "tags" {
-					continue
-				}
-				if _, ok := tagIndex[id]; !ok {
-					tagIndex[id] = -1
-					tagIDs = append(tagIDs, id)
-				}
-			}
-		}
-		sort.Strings(tagIDs)
-		for _, id := range tagIDs {
-			tagIndex[id] = len(g.Nodes)
-			g.Nodes = append(g.Nodes, GraphNode{
-				ID:    id,
-				Title: "#" + strings.TrimPrefix(id, "tags/"),
-				URL:   id,
-				Group: "tags",
-			})
-		}
-		for _, d := range s.Published {
-			for _, t := range d.Tags {
-				id := "tags/" + slug.TagSlug(t)
-				if b, ok := tagIndex[id]; ok {
-					tagEdges = append(tagEdges, [2]int{idx[d], b})
-				}
-			}
-		}
-	}
+	tagEdges := s.addTagGraphNodes(g, docIdx)
 
-	extraIdx := map[string]int{}
 	for _, ep := range s.ExtraPages {
-		group := ""
-		if i := strings.IndexByte(ep.RelPath, '/'); i > 0 {
-			group = ep.RelPath[:i]
-		}
-		extraIdx[ep.Slug] = len(g.Nodes)
-		g.Nodes = append(g.Nodes, GraphNode{
-			ID:    ep.Slug,
-			Title: ep.Title,
-			URL:   nodeURL(ep.Slug),
-			Group: group,
-		})
+		g.Nodes = append(g.Nodes, graphNodeFor(ep.Slug, ep.Title, ep.RelPath))
 	}
 	slugIndex := make(map[string]int, len(g.Nodes))
 	for i := range g.Nodes {
@@ -149,8 +78,8 @@ func (s *Site) buildGraph() *GraphData {
 		g.Nodes[b].Degree++
 	}
 	for _, e := range s.edges {
-		a, okA := idx[e[0]]
-		b, okB := idx[e[1]]
+		a, okA := docIdx[e[0]]
+		b, okB := docIdx[e[1]]
 		if okA && okB {
 			addEdge(a, b)
 		}
@@ -165,18 +94,83 @@ func (s *Site) buildGraph() *GraphData {
 			addEdge(a, b)
 		}
 	}
-	_ = extraIdx
 	layoutGraph(g.Nodes, g.Links)
 	return g
 }
 
-func (s *Site) writeGraph(outDir string) error {
-	g := s.buildGraph()
-	b, err := json.Marshal(g)
-	if err != nil {
-		return err
+// graphNodeFor builds a graph node for a page, deriving its colour group from
+// the top-level vault folder.
+func graphNodeFor(pageSlug, title, relPath string) GraphNode {
+	group := ""
+	if i := strings.IndexByte(relPath, '/'); i > 0 {
+		group = relPath[:i]
 	}
-	return writeFile(filepath.Join(outDir, "graph.json"), b)
+	return GraphNode{
+		ID:    pageSlug,
+		Title: title,
+		URL:   nodeURL(pageSlug),
+		Group: group,
+	}
+}
+
+// addTagGraphNodes appends the "#tag" graph nodes (unless the graph is
+// configured to omit tags) and returns the doc→tag edges as node index pairs.
+func (s *Site) addTagGraphNodes(g *GraphData, docIdx map[*ofm.Doc]int) [][2]int {
+	if !s.Cfg.Graph.ShowTagsOn() {
+		return nil
+	}
+	excluded := map[string]bool{}
+	for _, t := range s.Cfg.Graph.RemoveTags {
+		t = strings.TrimPrefix(strings.TrimSpace(t), "#")
+		if t == "" {
+			continue
+		}
+		excluded[strings.ToLower(t)] = true
+		excluded[strings.ToLower(slug.TagSlug(t))] = true
+	}
+	tagIndex := map[string]int{}
+	var tagIDs []string
+	for _, d := range s.Published {
+		for _, t := range d.Tags {
+			key := strings.ToLower(t)
+			if excluded[key] || excluded[strings.ToLower(slug.TagSlug(t))] {
+				continue
+			}
+			id := "tags/" + slug.TagSlug(t)
+			if id == "tags/" || id == "tags" {
+				continue
+			}
+			if _, ok := tagIndex[id]; !ok {
+				tagIndex[id] = -1
+				tagIDs = append(tagIDs, id)
+			}
+		}
+	}
+	sort.Strings(tagIDs)
+	for _, id := range tagIDs {
+		tagIndex[id] = len(g.Nodes)
+		g.Nodes = append(g.Nodes, GraphNode{
+			ID:    id,
+			Title: "#" + strings.TrimPrefix(id, "tags/"),
+			URL:   id,
+			Group: "tags",
+		})
+	}
+	var tagEdges [][2]int
+	for _, d := range s.Published {
+		for _, t := range d.Tags {
+			if idx, ok := tagIndex["tags/"+slug.TagSlug(t)]; ok {
+				tagEdges = append(tagEdges, [2]int{docIdx[d], idx})
+			}
+		}
+	}
+	return tagEdges
+}
+
+// graphJSON marshals the graph for emission. Building it before the output
+// directory is touched keeps a failed build from destroying the last output.
+func (s *Site) graphJSON() ([]byte, error) {
+	return json.Marshal(s.buildGraph())
 }
 
 // layoutGraph runs a deterministic force layout (d3-style: 1/d^2 repulsion,
@@ -193,14 +187,26 @@ func layoutGraph(nodes []GraphNode, links []GraphLink) {
 		return
 	}
 	if n > 1200 {
-		k := math.Sqrt(1_000_000.0 / float64(n))
-		cols := int(math.Ceil(math.Sqrt(float64(n))))
-		for i := range nodes {
-			nodes[i].X = float64(i%cols) * k
-			nodes[i].Y = float64(i/cols) * k
-		}
+		layoutGraphGrid(nodes)
 		return
 	}
+	layoutGraphForce(nodes, links)
+}
+
+// layoutGraphGrid places nodes on a square grid for very large vaults.
+func layoutGraphGrid(nodes []GraphNode) {
+	n := len(nodes)
+	k := math.Sqrt(1_000_000.0 / float64(n))
+	cols := int(math.Ceil(math.Sqrt(float64(n))))
+	for i := range nodes {
+		nodes[i].X = float64(i%cols) * k
+		nodes[i].Y = float64(i/cols) * k
+	}
+}
+
+// layoutGraphForce runs the deterministic force-directed layout.
+func layoutGraphForce(nodes []GraphNode, links []GraphLink) {
+	n := len(nodes)
 	const (
 		repulsion    = 900.0
 		linkDist     = 55.0

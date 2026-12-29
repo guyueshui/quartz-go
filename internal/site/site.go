@@ -105,6 +105,7 @@ type Site struct {
 	extraByNoExt map[string][]*ExtraPage
 	extraEdges   [][2]string
 	FileTimes    map[string]time.Time
+	GitTimes     map[string]time.Time
 	FileSizes    map[string]int64
 
 	Backlinks    map[*ofm.Doc][]Backlink
@@ -121,6 +122,8 @@ type Site struct {
 	edges            [][2]*ofm.Doc
 	extraHead        string
 	footerHTML       string
+	// renderNote overrides note rendering in tests; nil uses renderDocContent.
+	renderNote func(*ofm.Doc, string) ([]byte, error)
 
 	Stats *Stats
 }
@@ -128,7 +131,48 @@ type Site struct {
 // Build runs the whole pipeline and returns the site with stats populated.
 func Build(cfg *config.Config, outDir string) (*Site, error) {
 	start := time.Now()
-	s := &Site{
+	s := newSite(cfg)
+
+	t := time.Now()
+	scan, err := vault.Scan(cfg.Vault, cfg.Ignore)
+	if err != nil {
+		return nil, fmt.Errorf("scan vault: %w", err)
+	}
+	s.App = scan.App
+	s.Stats.ScanDuration = time.Since(t)
+	s.Stats.FilesScanned = len(scan.Files)
+	s.initEngine()
+
+	mdFiles, extraFiles := s.classifyFiles(scan.Files)
+
+	// Parse markdown files in parallel.
+	t = time.Now()
+	s.parseMarkdownFiles(mdFiles)
+	s.Stats.ParseDuration = time.Since(t)
+
+	s.publishDocs()
+	s.buildIndexes()
+	s.loadExtraPages(extraFiles)
+
+	t = time.Now()
+	s.resolveLinks()
+	s.finalizeEmbeds()
+	s.buildTagIndex()
+	s.buildTree()
+	s.buildExplorerTree()
+	s.Stats.ResolveDuration = time.Since(t)
+
+	if err := s.renderAndEmit(outDir); err != nil {
+		return nil, err
+	}
+
+	s.Stats.TotalDuration = time.Since(start)
+	return s, nil
+}
+
+// newSite allocates a Site with all internal maps initialized.
+func newSite(cfg *config.Config) *Site {
+	return &Site{
 		Cfg:              cfg,
 		PubSet:           map[*ofm.Doc]bool{},
 		ByRel:            map[string]*ofm.Doc{},
@@ -139,40 +183,41 @@ func Build(cfg *config.Config, outDir string) (*Site, error) {
 		AssetByPath:      map[string]string{},
 		AssetByBase:      map[string][]string{},
 		FileTimes:        map[string]time.Time{},
+		GitTimes:         map[string]time.Time{},
 		FileSizes:        map[string]int64{},
 		Backlinks:        map[*ofm.Doc][]Backlink{},
 		ReferencedAssets: map[string]bool{},
 		Stats:            &Stats{},
 	}
+}
 
-	t := time.Now()
-	scan, err := vault.Scan(cfg.Vault, cfg.Ignore)
-	if err != nil {
-		return nil, fmt.Errorf("scan vault: %w", err)
-	}
-	s.App = scan.App
-	s.Stats.ScanDuration = time.Since(t)
-	s.Stats.FilesScanned = len(scan.Files)
-
+// initEngine creates the markdown engine from vault settings plus config
+// overrides.
+func (s *Site) initEngine() {
 	strict := s.App.StrictLineBreaks
-	if cfg.Markdown.StrictLineBreaks != nil {
-		strict = *cfg.Markdown.StrictLineBreaks
+	if s.Cfg.Markdown.StrictLineBreaks != nil {
+		strict = *s.Cfg.Markdown.StrictLineBreaks
 	}
 	s.Engine = ofm.NewEngine(ofm.Options{
 		StrictLineBreaks: strict,
-		RawHTML:          cfg.Markdown.RawHTML,
+		RawHTML:          s.Cfg.Markdown.RawHTML,
 	})
+}
 
-	var mdFiles, otherFiles, extraFiles []vault.File
-	for _, f := range scan.Files {
+// classifyFiles splits scanned files into markdown notes and optional extra
+// pages (canvas/base when their feature is enabled). Attachments are recorded
+// in s.Assets; file metadata is recorded for every scanned file.
+func (s *Site) classifyFiles(files []vault.File) (mdFiles, extraFiles []vault.File) {
+	var otherFiles []vault.File
+	for _, f := range files {
 		s.FileTimes[f.RelPath] = f.ModTime
 		s.FileSizes[f.RelPath] = f.Size
 		switch {
 		case f.Kind == vault.KindMarkdown:
 			mdFiles = append(mdFiles, f)
-		case f.Kind == vault.KindCanvas && cfg.Features.CanvasOn():
+		case f.Kind == vault.KindCanvas && s.Cfg.Features.CanvasOn():
 			extraFiles = append(extraFiles, f)
-		case f.Kind == vault.KindBase && cfg.Features.BasesOn():
+		case f.Kind == vault.KindBase && s.Cfg.Features.BasesOn():
 			extraFiles = append(extraFiles, f)
 		default:
 			otherFiles = append(otherFiles, f)
@@ -181,17 +226,16 @@ func Build(cfg *config.Config, outDir string) (*Site, error) {
 	}
 	s.Stats.Notes = len(mdFiles)
 	s.Stats.Attachments = len(otherFiles)
+	return mdFiles, extraFiles
+}
 
-	// Parse markdown files in parallel.
-	t = time.Now()
+// parseMarkdownFiles parses notes in parallel, preserving scan order in
+// AllDocs and in the warnings list.
+func (s *Site) parseMarkdownFiles(mdFiles []vault.File) {
 	docs := make([]*ofm.Doc, len(mdFiles))
 	warns := make([]string, len(mdFiles))
 	parseErrs := make([]error, len(mdFiles))
-	workers := runtime.NumCPU()
-	if workers < 1 {
-		workers = 1
-	}
-	sem := make(chan struct{}, workers)
+	sem := make(chan struct{}, workerCount())
 	var wg sync.WaitGroup
 	for i := range mdFiles {
 		wg.Add(1)
@@ -223,34 +267,27 @@ func Build(cfg *config.Config, outDir string) (*Site, error) {
 			s.AllDocs = append(s.AllDocs, docs[i])
 		}
 	}
-	s.Stats.ParseDuration = time.Since(t)
+}
 
+// publishDocs filters notes through the publish rules and records the
+// published set in deterministic path order.
+func (s *Site) publishDocs() {
 	for _, d := range s.AllDocs {
-		if cfg.Publish.ShouldPublish(d.RelPath, d.FrontMatter) {
+		if s.Cfg.Publish.ShouldPublish(d.RelPath, d.FrontMatter) {
 			s.Published = append(s.Published, d)
 			s.PubSet[d] = true
 		}
 	}
 	sort.SliceStable(s.Published, func(i, j int) bool { return s.Published[i].RelPath < s.Published[j].RelPath })
 	s.Stats.Published = len(s.Published)
+}
 
-	s.buildIndexes()
-	s.loadExtraPages(extraFiles)
-
-	t = time.Now()
-	s.resolveLinks()
-	s.finalizeEmbeds()
-	s.buildTagIndex()
-	s.buildTree()
-	s.buildExplorerTree()
-	s.Stats.ResolveDuration = time.Since(t)
-
-	if err := s.renderAndEmit(outDir); err != nil {
-		return nil, err
+// workerCount returns the parallelism used by the build's fan-out stages.
+func workerCount() int {
+	if n := runtime.NumCPU(); n > 1 {
+		return n
 	}
-
-	s.Stats.TotalDuration = time.Since(start)
-	return s, nil
+	return 1
 }
 
 func (s *Site) buildIndexes() {
@@ -315,10 +352,7 @@ func (s *Site) buildTree() {
 			folder.Slug = doc.Slug
 			continue
 		}
-		parent := root
-		for _, seg := range segs[:len(segs)-1] {
-			parent = ensureChildFolder(parent, seg)
-		}
+		parent := ensureFolder(root, segs[:len(segs)-1])
 		parent.Children = append(parent.Children, &TreeNode{
 			Name:    doc.Title,
 			Slug:    doc.Slug,
@@ -330,10 +364,7 @@ func (s *Site) buildTree() {
 	for _, ep := range s.ExtraPages {
 		noExt := strings.TrimSuffix(ep.RelPath, path.Ext(ep.RelPath))
 		segs := strings.Split(noExt, "/")
-		parent := root
-		for _, seg := range segs[:len(segs)-1] {
-			parent = ensureChildFolder(parent, seg)
-		}
+		parent := ensureFolder(root, segs[:len(segs)-1])
 		parent.Children = append(parent.Children, &TreeNode{
 			Name:    ep.Title,
 			Slug:    ep.Slug,
@@ -353,17 +384,12 @@ func (s *Site) buildExplorerTree() {
 }
 
 func filterExplorerTree(n *TreeNode, prefix string, show func(string) bool) *TreeNode {
-	out := &TreeNode{
-		Name: n.Name, Slug: n.Slug, RelPath: n.RelPath, IsDoc: n.IsDoc,
-		IsFolder: n.IsFolder, Doc: n.Doc, Extra: n.Extra, IndexDoc: n.IndexDoc,
-	}
+	out := *n
+	out.Children = nil
 	for _, c := range n.Children {
 		rel := c.RelPath
 		if c.IsFolder {
-			rel = c.Name
-			if prefix != "" {
-				rel = prefix + "/" + c.Name
-			}
+			rel = joinFolderPath(prefix, c.Name)
 		} else if rel == "" {
 			switch {
 			case c.Doc != nil:
@@ -390,7 +416,7 @@ func filterExplorerTree(n *TreeNode, prefix string, show func(string) bool) *Tre
 		cp.RelPath = rel
 		out.Children = append(out.Children, &cp)
 	}
-	return out
+	return &out
 }
 
 func ensureFolder(root *TreeNode, segs []string) *TreeNode {

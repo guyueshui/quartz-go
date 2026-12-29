@@ -78,18 +78,7 @@ func (s *Site) chooseExtra(source *ofm.Doc, list []*ExtraPage) *ExtraPage {
 	if len(list) == 1 {
 		return list[0]
 	}
-	sorted := append([]*ExtraPage(nil), list...)
-	sort.SliceStable(sorted, func(i, j int) bool {
-		di, dj := strings.Count(sorted[i].RelPath, "/"), strings.Count(sorted[j].RelPath, "/")
-		if di != dj {
-			return di < dj
-		}
-		if len(sorted[i].RelPath) != len(sorted[j].RelPath) {
-			return len(sorted[i].RelPath) < len(sorted[j].RelPath)
-		}
-		return sorted[i].RelPath < sorted[j].RelPath
-	})
-	return sorted[0]
+	return pickShallowest(list, func(ep *ExtraPage) string { return ep.RelPath })
 }
 
 // findExtraTarget resolves a wikilink destination to a canvas/base page.

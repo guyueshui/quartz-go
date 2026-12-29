@@ -16,11 +16,31 @@ import (
 	"github.com/yychi/quartz-go/internal/glob"
 )
 
-// DefaultIgnore is always excluded from scanning in addition to user patterns.
+// DefaultIgnore is always excluded from vault scanning in addition to user
+// patterns. Each entry follows the same glob convention as publish/explorer:
+// patterns containing "/" match the vault-relative path, others match the base
+// name at any depth.
 var DefaultIgnore = []string{
 	".git", ".obsidian", ".trash", "node_modules", ".quartz-go-cache",
 	".DS_Store", "__pycache__",
 }
+
+// Publish actions and publish.default values.
+const (
+	ActionInclude = "include"
+	ActionExclude = "exclude"
+)
+
+// Default values for path-like config fields. Load resolves relative values
+// against the config file's directory; the CLI then resolves remaining relative
+// paths against the working directory.
+const (
+	DefaultVault      = "."
+	DefaultOut        = "public"
+	DefaultCustomSCSS = "custom.scss"
+	DefaultCustomHead = "custom-head.html"
+	DefaultStatic     = "static"
+)
 
 type Site struct {
 	Title       string `yaml:"title"`
@@ -132,13 +152,13 @@ func Default() *Config {
 			Title: "Notes",
 			Lang:  "en",
 		},
-		Vault:      ".",
-		Out:        "public",
-		CustomSCSS: "custom.scss",
-		CustomHead: "custom-head.html",
-		UserStatic: "static",
+		Vault:      DefaultVault,
+		Out:        DefaultOut,
+		CustomSCSS: DefaultCustomSCSS,
+		CustomHead: DefaultCustomHead,
+		UserStatic: DefaultStatic,
 		Publish: Publish{
-			Default: "include",
+			Default: ActionInclude,
 		},
 		Markdown: Markdown{
 			RawHTML: "allow",
@@ -175,39 +195,38 @@ func Load(file string) (*Config, error) {
 }
 
 func (c *Config) resolvePaths(base string) {
-	if c.Vault != "" && !filepath.IsAbs(c.Vault) {
-		c.Vault = filepath.Clean(filepath.Join(base, c.Vault))
-	}
-	if c.Out != "" && !filepath.IsAbs(c.Out) {
-		c.Out = filepath.Clean(filepath.Join(base, c.Out))
-	}
-	if c.CustomSCSS != "" && !filepath.IsAbs(c.CustomSCSS) {
-		c.CustomSCSS = filepath.Clean(filepath.Join(base, c.CustomSCSS))
-	}
-	if c.CustomHead != "" && !filepath.IsAbs(c.CustomHead) {
-		c.CustomHead = filepath.Clean(filepath.Join(base, c.CustomHead))
-	}
-	if c.UserStatic != "" && !filepath.IsAbs(c.UserStatic) {
-		c.UserStatic = filepath.Clean(filepath.Join(base, c.UserStatic))
-	}
+	c.Vault = resolvePath(base, c.Vault)
+	c.Out = resolvePath(base, c.Out)
+	c.CustomSCSS = resolvePath(base, c.CustomSCSS)
+	c.CustomHead = resolvePath(base, c.CustomHead)
+	c.UserStatic = resolvePath(base, c.UserStatic)
 	if c.Vault == "" {
 		c.Vault = base
 	}
 }
 
+// resolvePath keeps absolute paths untouched and resolves relative ones
+// against base. Empty paths stay empty; callers decide whether to default them.
+func resolvePath(base, p string) string {
+	if p == "" || filepath.IsAbs(p) {
+		return p
+	}
+	return filepath.Clean(filepath.Join(base, p))
+}
+
 // Validate checks enum-like fields and basic consistency.
 func (c *Config) Validate() error {
 	switch c.Publish.Default {
-	case "", "include", "exclude":
+	case "", ActionInclude, ActionExclude:
 	default:
 		return fmt.Errorf("publish.default must be include or exclude, got %q", c.Publish.Default)
 	}
 	if c.Publish.Default == "" {
-		c.Publish.Default = "include"
+		c.Publish.Default = ActionInclude
 	}
 	for i, r := range c.Publish.Rules {
 		switch r.Action {
-		case "include", "exclude":
+		case ActionInclude, ActionExclude:
 		default:
 			return fmt.Errorf("publish.rules[%d].action must be include or exclude, got %q", i, r.Action)
 		}
@@ -253,10 +272,10 @@ func (p Publish) ShouldPublish(rel string, fm map[string]any) bool {
 	}
 	for _, r := range p.Rules {
 		if v, ok := lookupFM(fm, r.Field); ok && valuesEqual(v, r.Equals) {
-			return r.Action == "include"
+			return r.Action == ActionInclude
 		}
 	}
-	return p.Default != "exclude"
+	return p.Default != ActionExclude
 }
 
 // ShouldShow reports whether a vault-relative path (a note/extra page path or a
@@ -270,17 +289,8 @@ func (e Explorer) ShouldShow(rel string) bool {
 }
 
 func matchAny(patterns []string, rel string) bool {
-	base := path.Base(rel)
-	for _, raw := range patterns {
-		p := strings.TrimSuffix(strings.TrimSpace(raw), "/")
-		if p == "" {
-			continue
-		}
-		if strings.Contains(p, "/") {
-			if glob.Match(p, rel) {
-				return true
-			}
-		} else if glob.Match(p, base) {
+	for _, p := range patterns {
+		if glob.MatchRel(p, rel) {
 			return true
 		}
 	}

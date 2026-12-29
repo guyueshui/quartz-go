@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  {{if .BaseHref}}<base href="{{.BaseHref}}">{{end}}
   <title>{{.Title}}</title>
   {{if .Description}}<meta name="description" content="{{.Description}}">{{end}}
   <meta name="generator" content="quartz-go">
@@ -34,7 +35,7 @@
               <circle cx="8" cy="8" r="7"></circle>
             </g>
           </svg>
-          <p>Search</p>
+          <span class="search-button-text">Search</span>
         </button>
         <div class="search-container mod-dim">
           <div class="search-space" data-preview="true">
@@ -64,7 +65,7 @@
         </svg>
       </button>
       <button type="button" class="title-button explorer-toggle desktop-explorer" data-mobile="false" aria-expanded="true">
-        <h2>Explorer</h2>
+        <span class="explorer-title">Explorer</span>
         <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="5 8 14 8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="fold">
           <polyline points="6 9 12 15 18 9"></polyline>
         </svg>
@@ -80,10 +81,14 @@
         {{if .Breadcrumbs}}
         <nav class="breadcrumb-container" aria-label="breadcrumbs">
           {{range .Breadcrumbs}}
+          {{if .Last}}
+          <span class="breadcrumb-element" aria-current="page">{{.Name}}</span>
+          {{else}}
           <div class="breadcrumb-element">
-            {{if .Last}}<a href>{{.Name}}</a>{{else if .Href}}<a href="{{.Href}}">{{.Name}}</a>{{else}}<a>{{.Name}}</a>{{end}}
-            {{if not .Last}}<p> ❯ </p>{{end}}
+            {{if .Href}}<a href="{{.Href}}">{{.Name}}</a>{{else}}<span>{{.Name}}</span>{{end}}
+            <p> ❯ </p>
           </div>
+          {{end}}
           {{end}}
         </nav>
         {{end}}
@@ -126,11 +131,30 @@
         {{end}}
       </div>
     </div>
+    {{if eq .Layout "widget"}}
+    <div class="popover-hint">
+      <div class="markdown-preview-view markdown-rendered">
+{{.Content}}
+      </div>
+    </div>
+    {{else if eq .Layout "listing"}}
+    <div class="popover-hint">
+      <article>
+        {{if .Content}}
+        <div class="markdown-preview-view markdown-rendered">
+{{.Content}}
+        </div>
+        {{end}}
+      </article>
+{{.Listing}}
+    </div>
+    {{else}}
     <article class="popover-hint">
       <div class="markdown-preview-view markdown-rendered">
 {{.Content}}
       </div>
     </article>
+    {{end}}
     <hr>
     <div class="page-footer"></div>
     <footer>
@@ -155,7 +179,7 @@
     {{if .Headings}}
     <div class="toc">
       <button type="button" class="toc-header" aria-controls="toc-list" aria-expanded="true">
-        <h3>Table of Contents</h3>
+        <span class="toc-title">Table of Contents</span>
         <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="fold">
           <polyline points="6 9 12 15 18 9"></polyline>
         </svg>
@@ -177,7 +201,15 @@
 </div>
 </div>
 {{if .GraphOn}}<script src="{{.StaticURL}}d3.min.js"></script>{{end}}
-<script src="{{.StaticURL}}app.js"></script>
+<script defer src="{{.StaticURL}}qg-core.js"></script>
+<script defer src="{{.StaticURL}}qg-theme.js"></script>
+<script defer src="{{.StaticURL}}qg-media.js"></script>
+<script defer src="{{.StaticURL}}qg-preview.js"></script>
+<script defer src="{{.StaticURL}}qg-search.js"></script>
+<script defer src="{{.StaticURL}}qg-graph.js"></script>
+<script defer src="{{.StaticURL}}qg-ui.js"></script>
+<script defer src="{{.StaticURL}}qg-spa.js"></script>
+<script defer src="{{.StaticURL}}app.js"></script>
 {{if .UseMath}}<link rel="stylesheet" href="{{.StaticURL}}katex/katex.min.css"><script src="{{.StaticURL}}katex/katex.min.js"></script>{{end}}
 {{if .UseMermaid}}<script src="{{.StaticURL}}mermaid/mermaid.min.js"></script>{{end}}
 </body>

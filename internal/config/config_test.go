@@ -131,3 +131,140 @@ func TestFooterSinceValidate(t *testing.T) {
 		t.Errorf("current year footer.since should be accepted: %v", err)
 	}
 }
+
+func TestLoadResolvesPathsAgainstConfigDir(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "quartz-go.yaml")
+	content := "vault: ./vault\nout: ../out\n"
+	if err := os.WriteFile(cfgPath, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(dir, "vault"); cfg.Vault != want {
+		t.Errorf("Vault = %q, want %q", cfg.Vault, want)
+	}
+	if want := filepath.Clean(filepath.Join(dir, "..", "out")); cfg.Out != want {
+		t.Errorf("Out = %q, want %q", cfg.Out, want)
+	}
+}
+
+func TestLoadEmptyVaultDefaultsToConfigDir(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "quartz-go.yaml")
+	if err := os.WriteFile(cfgPath, []byte("vault: \"\"\nout: public\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Vault != dir {
+		t.Errorf("Vault = %q, want config dir %q", cfg.Vault, dir)
+	}
+}
+
+func TestLoadKeepsAbsolutePaths(t *testing.T) {
+	dir := t.TempDir()
+	absVault := filepath.Join(dir, "elsewhere", "vault")
+	cfgPath := filepath.Join(dir, "quartz-go.yaml")
+	content := "vault: " + absVault + "\nout: " + filepath.Join(dir, "elsewhere", "out") + "\n"
+	if err := os.WriteFile(cfgPath, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Vault != absVault {
+		t.Errorf("Vault = %q, want %q", cfg.Vault, absVault)
+	}
+}
+
+func TestLoadRejectsUnknownField(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "quartz-go.yaml")
+	if err := os.WriteFile(cfgPath, []byte("bogus: true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(cfgPath); err == nil {
+		t.Error("unknown YAML field should be rejected")
+	}
+}
+
+func TestDefaultInvariants(t *testing.T) {
+	c := Default()
+	if c.Vault != "." || c.Out != "public" {
+		t.Errorf("default Vault/Out = %q/%q", c.Vault, c.Out)
+	}
+	if c.CustomSCSS != "custom.scss" || c.CustomHead != "custom-head.html" || c.UserStatic != "static" {
+		t.Errorf("default custom inputs = %q/%q/%q", c.CustomSCSS, c.CustomHead, c.UserStatic)
+	}
+	if c.Publish.Default != "include" || c.Markdown.RawHTML != "allow" {
+		t.Errorf("default Publish.Default/Markdown.RawHTML = %q/%q", c.Publish.Default, c.Markdown.RawHTML)
+	}
+	if c.Dev.Port != 8080 || c.Dev.Host != "127.0.0.1" {
+		t.Errorf("default Dev = %+v", c.Dev)
+	}
+	for name, on := range map[string]bool{
+		"search": c.Features.SearchOn(), "graph": c.Features.GraphOn(),
+		"spa": c.Features.SPAOn(), "math": c.Features.MathOn(),
+		"mermaid": c.Features.MermaidOn(), "canvas": c.Features.CanvasOn(),
+		"bases": c.Features.BasesOn(), "showTags": c.Graph.ShowTagsOn(),
+	} {
+		want := name != "canvas" && name != "bases"
+		if on != want {
+			t.Errorf("default feature %s = %v, want %v", name, on, want)
+		}
+	}
+}
+
+func TestValidateFillsEmptyDefaults(t *testing.T) {
+	c := Default()
+	c.Publish.Default = ""
+	c.Markdown.RawHTML = ""
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if c.Publish.Default != "include" {
+		t.Errorf("Publish.Default = %q, want include", c.Publish.Default)
+	}
+	if c.Markdown.RawHTML != "allow" {
+		t.Errorf("Markdown.RawHTML = %q, want allow", c.Markdown.RawHTML)
+	}
+}
+
+func TestValidateRejectsEmptyRuleField(t *testing.T) {
+	c := Default()
+	c.Publish.Rules = []PublishRule{{Action: "include"}}
+	if err := c.Validate(); err == nil {
+		t.Error("publish rule without a field should be rejected")
+	}
+}
+
+func TestShouldPublishRuleValueNormalization(t *testing.T) {
+	p := Publish{
+		Default: "include",
+		Rules: []PublishRule{
+			{Field: "draft", Equals: false, Action: "exclude"},
+			{Field: "tags", Equals: []any{"a", "b"}, Action: "exclude"},
+		},
+	}
+	cases := []struct {
+		rel  string
+		fm   map[string]any
+		want bool
+	}{
+		{"a.md", map[string]any{"draft": "false"}, false}, // scalar/string normalization
+		{"b.md", map[string]any{"draft": nil}, true},
+		{"c.md", map[string]any{"TAGS": []any{"a", "b"}}, false},
+		{"d.md", map[string]any{"tags": []any{"a", "c"}}, true},
+	}
+	for _, c := range cases {
+		if got := p.ShouldPublish(c.rel, c.fm); got != c.want {
+			t.Errorf("ShouldPublish(%q, %v) = %v, want %v", c.rel, c.fm, got, c.want)
+		}
+	}
+}

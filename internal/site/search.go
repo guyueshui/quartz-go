@@ -3,7 +3,6 @@ package site
 import (
 	"bytes"
 	"encoding/json"
-	"path/filepath"
 	"strings"
 
 	"github.com/yychi/quartz-go/internal/ofm"
@@ -20,50 +19,47 @@ type searchEntry struct {
 	Content string   `json:"content"`
 }
 
-// writeSearchIndex emits static/contentIndex.json keyed by page slug, like
+const maxSearchContent = 20000
+
+// buildSearchIndex assembles the search index keyed by page slug, like
 // Quartz's ContentIndex emitter.
-func (s *Site) writeSearchIndex(outDir string) error {
+func (s *Site) buildSearchIndex() map[string]searchEntry {
 	index := make(map[string]searchEntry, len(s.Published))
 	for _, doc := range s.Published {
-		text := ofm.PlainText(doc.AST, doc.Source)
-		text = strings.Join(strings.Fields(text), " ")
-		runes := []rune(text)
-		if len(runes) > 20000 {
-			text = string(runes[:20000])
-		}
-		tags := doc.Tags
-		if tags == nil {
-			tags = []string{}
-		}
-		href := strings.TrimPrefix(slug.PageHref("index", doc.Slug), "./")
-		index[doc.Slug] = searchEntry{
-			Slug:    doc.Slug,
-			URL:     href,
-			Title:   doc.Title,
-			Tags:    tags,
-			Content: text,
-		}
+		index[doc.Slug] = newSearchEntry(doc.Slug, doc.Title, ofm.PlainText(doc.AST, doc.Source), doc.Tags)
 	}
 	for _, ep := range s.ExtraPages {
-		text := strings.Join(strings.Fields(ep.Title+" "+extraSearchText(ep)), " ")
-		runes := []rune(text)
-		if len(runes) > 20000 {
-			text = string(runes[:20000])
-		}
-		href := strings.TrimPrefix(slug.PageHref("index", ep.Slug), "./")
-		index[ep.Slug] = searchEntry{
-			Slug:    ep.Slug,
-			URL:     href,
-			Title:   ep.Title,
-			Tags:    []string{},
-			Content: text,
-		}
+		index[ep.Slug] = newSearchEntry(ep.Slug, ep.Title, ep.Title+" "+extraSearchText(ep), nil)
 	}
+	return index
+}
+
+// searchIndexJSON encodes static/contentIndex.json for emission. Building it
+// before the output directory is touched keeps a failed build from destroying
+// the last output.
+func (s *Site) searchIndexJSON() ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(index); err != nil {
-		return err
+	if err := enc.Encode(s.buildSearchIndex()); err != nil {
+		return nil, err
 	}
-	return writeFile(filepath.Join(outDir, "static", "contentIndex.json"), buf.Bytes())
+	return buf.Bytes(), nil
+}
+
+func newSearchEntry(pageSlug, title, raw string, tags []string) searchEntry {
+	text := strings.Join(strings.Fields(raw), " ")
+	if runes := []rune(text); len(runes) > maxSearchContent {
+		text = string(runes[:maxSearchContent])
+	}
+	if tags == nil {
+		tags = []string{}
+	}
+	return searchEntry{
+		Slug:    pageSlug,
+		URL:     strings.TrimPrefix(slug.PageHref("index", pageSlug), "./"),
+		Title:   title,
+		Tags:    tags,
+		Content: text,
+	}
 }

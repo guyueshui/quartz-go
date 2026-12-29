@@ -58,13 +58,15 @@ func isHiddenProperty(key string) bool {
 	if reservedProperties[k] {
 		return true
 	}
-	for _, p := range []string{"excalidraw-", "kanban-"} {
+	for _, p := range hiddenPropertyPrefixes {
 		if strings.HasPrefix(k, p) {
 			return true
 		}
 	}
 	return false
 }
+
+var hiddenPropertyPrefixes = []string{"excalidraw-", "kanban-"}
 
 // tocItems mirrors Quartz's TableOfContents transformer: headings up to h3,
 // only shown when there are at least two, depth normalized to the top heading.
@@ -148,32 +150,39 @@ func (s *Site) breadcrumbs(pageSlug, currentTitle string, doc *ofm.Doc) []CrumbV
 	}
 	for i, seg := range segs {
 		prefix := strings.Join(segs[:i+1], "/")
-		isLast := i == len(segs)-1
-		if isLast {
-			name := currentTitle
-			if doc != nil && doc.Title != "" {
-				name = doc.Title
-			}
-			crumbs = append(crumbs, CrumbView{Name: name, Last: true})
+		if i == len(segs)-1 {
+			crumbs = append(crumbs, CrumbView{Name: lastCrumbName(currentTitle, doc), Last: true})
 			break
 		}
-		fdoc := s.folderIndexDoc(prefix)
-		name := seg
-		if fdoc != nil && fdoc.Title != "" {
-			name = fdoc.Title
-		}
-		href := ""
-		if s.folderExists(prefix) {
-			href = slug.PageHref(pageSlug, folderSlug(prefix))
-		}
-		crumbs = append(crumbs, CrumbView{Name: name, Href: href})
+		crumbs = append(crumbs, s.ancestorCrumb(pageSlug, prefix, seg))
 	}
 	return crumbs
 }
 
+func lastCrumbName(currentTitle string, doc *ofm.Doc) string {
+	if doc != nil && doc.Title != "" {
+		return doc.Title
+	}
+	return currentTitle
+}
+
+// ancestorCrumb labels a folder crumb with its index note's title when one
+// exists, and links it only when the folder has a page in the tree.
+func (s *Site) ancestorCrumb(pageSlug, prefix, fallback string) CrumbView {
+	name := fallback
+	if fdoc := s.folderIndexDoc(prefix); fdoc != nil && fdoc.Title != "" {
+		name = fdoc.Title
+	}
+	href := ""
+	if s.folderExists(prefix) {
+		href = slug.PageHref(pageSlug, folderSlug(prefix))
+	}
+	return CrumbView{Name: name, Href: href}
+}
+
 // contentMeta returns the ISO date, display date, reading minutes and whether
 // any content meta should be shown at all.
-func contentMeta(doc *ofm.Doc) (iso, display string, minutes int, ok bool) {
+func (s *Site) contentMeta(doc *ofm.Doc) (iso, display string, minutes int, ok bool) {
 	if doc == nil {
 		return "", "", 0, false
 	}
@@ -182,24 +191,66 @@ func contentMeta(doc *ofm.Doc) (iso, display string, minutes int, ok bool) {
 		return "", "", 0, false
 	}
 	minutes = readingMinutes(text)
-	if t, found := noteDate(doc); found {
-		iso = t.UTC().Format("2006-01-02T15:04:05.000Z")
-		display = t.Format("Jan 02, 2006")
+	if t, found := s.noteDate(doc); found {
+		iso, display = noteDateStrings(t)
 	}
 	return iso, display, minutes, true
 }
 
-func noteDate(doc *ofm.Doc) (time.Time, bool) {
-	for _, key := range []string{"date", "lastmod", "modified", "created"} {
-		v, ok := doc.FrontMatter[key]
-		if !ok {
-			continue
-		}
-		if t, ok := frontmatterTime(v); ok {
-			return t, true
+const (
+	dateISOFormat     = "2006-01-02T15:04:05.000Z"
+	dateDisplayFormat = "Jan 02, 2006"
+)
+
+// noteDateStrings formats a note date as the machine-readable datetime
+// attribute and the human-readable listing label.
+func noteDateStrings(t time.Time) (iso, display string) {
+	return t.UTC().Format(dateISOFormat), t.Format(dateDisplayFormat)
+}
+
+// noteDate returns the date shown for a note, mirroring Quartz's "modified"
+// default date type with the priority git -> frontmatter -> filesystem.
+//
+// The last git commit wins when the vault is a git work tree (matching the
+// reference site's CreatedModifiedDate priority git -> frontmatter ->
+// filesystem). Untracked notes use their frontmatter dates
+// (modified/lastmod/updated/last-modified, then date/created/published) and
+// finally the file mtime.
+func (s *Site) noteDate(doc *ofm.Doc) (time.Time, bool) {
+	if doc == nil {
+		return time.Time{}, false
+	}
+	if t, ok := s.GitTimes[doc.RelPath]; ok {
+		return t, true
+	}
+	for _, key := range []string{"modified", "lastmod", "updated", "last-modified", "date", "created", "published", "publishDate"} {
+		if v, ok := lookupFrontMatter(doc.FrontMatter, key); ok {
+			if t, ok := frontmatterTime(v); ok {
+				return t, true
+			}
 		}
 	}
+	if t, ok := s.FileTimes[doc.RelPath]; ok {
+		return t, true
+	}
 	return time.Time{}, false
+}
+
+// lookupFrontMatter looks up a frontmatter key, falling back to a
+// case-insensitive match like Obsidian's property lookup.
+func lookupFrontMatter(fm map[string]any, key string) (any, bool) {
+	if fm == nil {
+		return nil, false
+	}
+	if v, ok := fm[key]; ok {
+		return v, true
+	}
+	for k, v := range fm {
+		if strings.EqualFold(k, key) {
+			return v, true
+		}
+	}
+	return nil, false
 }
 
 func frontmatterTime(v any) (time.Time, bool) {

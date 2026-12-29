@@ -2,9 +2,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -20,38 +22,57 @@ import (
 	"github.com/yychi/quartz-go/internal/site"
 )
 
-const version = "0.1.0-dev"
+const (
+	version           = "0.1.0-dev"
+	defaultConfigFile = "quartz-go.yaml"
+)
 
-func main() {
-	if len(os.Args) < 2 {
-		usage()
-		os.Exit(1)
-	}
-	var err error
-	switch os.Args[1] {
-	case "build":
-		err = cmdBuild(os.Args[2:])
-	case "doctor":
-		err = cmdDoctor(os.Args[2:])
-	case "serve":
-		err = cmdServe(os.Args[2:])
-	case "version", "--version", "-v":
-		fmt.Println("quartz-go", version)
-	case "help", "--help", "-h":
-		usage()
-	default:
-		fmt.Fprintf(os.Stderr, "unknown command %q\n\n", os.Args[1])
-		usage()
-		os.Exit(1)
-	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
-		os.Exit(1)
-	}
+// command is the contract every subcommand implements. Commands receive the
+// arguments after their own name and return an error that main reports.
+type command func(args []string) error
+
+// commands maps subcommand names to implementations. Adding a subcommand only
+// needs a new entry here and a line in usage.
+var commands = map[string]command{
+	"build":  cmdBuild,
+	"doctor": cmdDoctor,
+	"serve":  cmdServe,
 }
 
-func usage() {
-	fmt.Print(`qg — build an Obsidian vault into a static website
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// run executes the CLI and returns the process exit code. Output goes to the
+// supplied writers so dispatch can be tested without capturing os.Stdout.
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		usage(stdout)
+		return 1
+	}
+	switch args[0] {
+	case "version", "--version", "-v":
+		fmt.Fprintln(stdout, "quartz-go", version)
+		return 0
+	case "help", "--help", "-h":
+		usage(stdout)
+		return 0
+	}
+	cmd, ok := commands[args[0]]
+	if !ok {
+		fmt.Fprintf(stderr, "unknown command %q\n\n", args[0])
+		usage(stdout)
+		return 1
+	}
+	if err := cmd(args[1:]); err != nil {
+		fmt.Fprintln(stderr, "error:", err)
+		return 1
+	}
+	return 0
+}
+
+func usage(w io.Writer) {
+	fmt.Fprint(w, `qg — build an Obsidian vault into a static website
 
 Usage:
   qg build  [--config FILE] [--vault DIR] [--out DIR] [--profile] [--json-report FILE]
@@ -76,61 +97,72 @@ func addCommon(fs *flag.FlagSet, c *commonFlags, withOut bool) {
 	}
 }
 
+// loadConfig resolves the effective configuration: the config file (if any),
+// then --vault/--out overrides, then defaults, absolute paths, and validation.
 func loadConfig(c *commonFlags) (*config.Config, error) {
-	var cfg *config.Config
-	if c.config != "" {
-		loaded, err := config.Load(c.config)
-		if err != nil {
-			return nil, err
-		}
-		cfg = loaded
-	} else if st, err := os.Stat("quartz-go.yaml"); err == nil && !st.IsDir() {
-		loaded, err := config.Load("quartz-go.yaml")
-		if err != nil {
-			return nil, err
-		}
-		cfg = loaded
-	} else {
-		cfg = config.Default()
+	cfg, err := readConfig(c.config)
+	if err != nil {
+		return nil, err
 	}
-	if c.vault != "" {
-		abs, err := filepath.Abs(c.vault)
-		if err != nil {
-			return nil, err
-		}
-		cfg.Vault = abs
+	if err := overridePath(&cfg.Vault, c.vault); err != nil {
+		return nil, err
 	}
-	if cfg.Vault == "" {
-		cfg.Vault = "."
+	if err := ensureAbsolute(&cfg.Vault, config.DefaultVault); err != nil {
+		return nil, err
 	}
-	if !filepath.IsAbs(cfg.Vault) {
-		abs, err := filepath.Abs(cfg.Vault)
-		if err != nil {
-			return nil, err
-		}
-		cfg.Vault = abs
+	if err := overridePath(&cfg.Out, c.out); err != nil {
+		return nil, err
 	}
-	if c.out != "" {
-		abs, err := filepath.Abs(c.out)
-		if err != nil {
-			return nil, err
-		}
-		cfg.Out = abs
-	}
-	if cfg.Out == "" {
-		cfg.Out = "public"
-	}
-	if !filepath.IsAbs(cfg.Out) {
-		abs, err := filepath.Abs(cfg.Out)
-		if err != nil {
-			return nil, err
-		}
-		cfg.Out = abs
+	if err := ensureAbsolute(&cfg.Out, config.DefaultOut); err != nil {
+		return nil, err
 	}
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 	return cfg, nil
+}
+
+// readConfig loads the explicitly named config file, the default
+// ./quartz-go.yaml when it exists, or the built-in defaults.
+func readConfig(explicit string) (*config.Config, error) {
+	if explicit != "" {
+		return config.Load(explicit)
+	}
+	if st, err := os.Stat(defaultConfigFile); err == nil && !st.IsDir() {
+		return config.Load(defaultConfigFile)
+	}
+	return config.Default(), nil
+}
+
+// overridePath replaces *dst with value resolved against the working
+// directory. An empty value leaves *dst untouched.
+func overridePath(dst *string, value string) error {
+	if value == "" {
+		return nil
+	}
+	abs, err := filepath.Abs(value)
+	if err != nil {
+		return err
+	}
+	*dst = abs
+	return nil
+}
+
+// ensureAbsolute fills an empty path with fallback and resolves relative paths
+// against the working directory. An already absolute path is kept verbatim.
+func ensureAbsolute(dst *string, fallback string) error {
+	if *dst == "" {
+		*dst = fallback
+	}
+	if filepath.IsAbs(*dst) {
+		return nil
+	}
+	abs, err := filepath.Abs(*dst)
+	if err != nil {
+		return err
+	}
+	*dst = abs
+	return nil
 }
 
 func cmdBuild(args []string) error {
@@ -185,7 +217,15 @@ func cmdDoctor(args []string) error {
 	if err != nil {
 		return err
 	}
-	st := s.Stats
+	reportDoctor(s.Stats)
+	if jsonReport != "" {
+		return writeReport(jsonReport, s)
+	}
+	return nil
+}
+
+// reportDoctor prints the human-readable doctor report.
+func reportDoctor(st *site.Stats) {
 	fmt.Printf("doctor: %d notes, %d published, %d links\n", st.Notes, st.Published, st.Links)
 	if st.Broken == 0 && st.Ambiguous == 0 && st.Unpublished == 0 && len(st.Warnings) == 0 {
 		fmt.Println("no problems found")
@@ -193,20 +233,7 @@ func cmdDoctor(args []string) error {
 	dumpIssueList("broken links", st.BrokenLinks, 100)
 	dumpIssueList("ambiguous links", st.AmbiguousLinks, 50)
 	dumpIssueList("links to unpublished pages", st.UnpublishedLinks, 50)
-	if len(st.Warnings) > 0 {
-		fmt.Printf("warnings (%d):\n", len(st.Warnings))
-		for i, w := range st.Warnings {
-			if i >= 50 {
-				fmt.Printf("  … and %d more\n", len(st.Warnings)-i)
-				break
-			}
-			fmt.Println("  -", w)
-		}
-	}
-	if jsonReport != "" {
-		return writeReport(jsonReport, s)
-	}
-	return nil
+	dumpWarnings(st.Warnings, 50)
 }
 
 func dumpIssueList(name string, issues []site.LinkIssue, limit int) {
@@ -220,6 +247,20 @@ func dumpIssueList(name string, issues []site.LinkIssue, limit int) {
 			break
 		}
 		fmt.Printf("  - %s -> %s (%s)\n", is.Source, is.Target, is.Reason)
+	}
+}
+
+func dumpWarnings(warnings []string, limit int) {
+	if len(warnings) == 0 {
+		return
+	}
+	fmt.Printf("warnings (%d):\n", len(warnings))
+	for i, w := range warnings {
+		if i >= limit {
+			fmt.Printf("  … and %d more\n", len(warnings)-i)
+			break
+		}
+		fmt.Println("  -", w)
 	}
 }
 
@@ -273,6 +314,17 @@ func writeReport(path string, s *site.Site) error {
 }
 
 // ------------------------------------------------------------- serve
+
+const watchRebuildDelay = 180 * time.Millisecond
+
+// watchIgnoredDirs are never watched for changes and never trigger rebuilds.
+var watchIgnoredDirs = map[string]struct{}{
+	".git":             {},
+	".obsidian":        {},
+	".trash":           {},
+	"node_modules":     {},
+	".quartz-go-cache": {},
+}
 
 func cmdServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
@@ -332,11 +384,33 @@ func newStaticHandler(outDir string) http.Handler {
 		if b, err := os.ReadFile(filepath.Join(outDir, "404.html")); err == nil {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write(b)
+			_, _ = w.Write(rewriteNotFoundBase(b))
 			return
 		}
 		http.NotFound(w, r)
 	})
+}
+
+// rewriteNotFoundBase pins the 404 page's <base href> to "/" for the dev
+// server. The dev server always serves the site at the root, even when
+// site.baseUrl carries a production subpath, so the generated base prefix
+// would point at a path the dev server does not mount.
+func rewriteNotFoundBase(b []byte) []byte {
+	const open = `<base href="`
+	i := bytes.Index(b, []byte(open))
+	if i < 0 {
+		return b
+	}
+	start := i + len(open)
+	j := bytes.IndexByte(b[start:], '"')
+	if j < 0 {
+		return b
+	}
+	out := make([]byte, 0, len(b)-(j-1))
+	out = append(out, b[:start]...)
+	out = append(out, '/')
+	out = append(out, b[start+j:]...)
+	return out
 }
 
 func watchVault(cfg *config.Config) {
@@ -352,29 +426,14 @@ func watchVault(cfg *config.Config) {
 	if cfg.CustomSCSS != "" {
 		_ = watcher.Add(filepath.Dir(cfg.CustomSCSS))
 	}
-	var mu sync.Mutex
-	var timer *time.Timer
-	rebuild := func() {
-		t0 := time.Now()
-		if _, err := site.Build(cfg, cfg.Out); err != nil {
-			fmt.Fprintln(os.Stderr, "rebuild error:", err)
-			return
-		}
-		fmt.Printf("rebuilt in %s\n", roundMS(time.Since(t0)))
-	}
+	sched := &rebuildScheduler{cfg: cfg}
 	for {
 		select {
 		case ev, ok := <-watcher.Events:
 			if !ok {
 				return
 			}
-			if ev.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Remove|fsnotify.Rename) == 0 {
-				continue
-			}
-			if shouldIgnoreWatchPath(ev.Name, cfg.Out) {
-				continue
-			}
-			if !inVaultOrCustom(cfg, ev.Name) {
+			if watchEventAction(cfg, ev) == ignoreWatchEvent {
 				continue
 			}
 			if ev.Op&fsnotify.Create != 0 {
@@ -382,16 +441,7 @@ func watchVault(cfg *config.Config) {
 					addWatches(watcher, ev.Name, cfg.Out)
 				}
 			}
-			mu.Lock()
-			if timer != nil {
-				timer.Stop()
-			}
-			timer = time.AfterFunc(180*time.Millisecond, func() {
-				mu.Lock()
-				defer mu.Unlock()
-				rebuild()
-			})
-			mu.Unlock()
+			sched.schedule()
 		case err, ok := <-watcher.Errors:
 			if !ok {
 				return
@@ -401,29 +451,90 @@ func watchVault(cfg *config.Config) {
 	}
 }
 
+type watchAction int
+
+const (
+	ignoreWatchEvent watchAction = iota
+	rebuildWatchEvent
+)
+
+// watchEventAction decides whether an fsnotify event should trigger a rebuild.
+// Filtering lives here (not in watchVault) so it can be tested without a real
+// file watcher.
+func watchEventAction(cfg *config.Config, ev fsnotify.Event) watchAction {
+	if ev.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Remove|fsnotify.Rename) == 0 {
+		return ignoreWatchEvent
+	}
+	if shouldIgnoreWatchPath(ev.Name, cfg.Out) {
+		return ignoreWatchEvent
+	}
+	if !inVaultOrCustom(cfg, ev.Name) {
+		return ignoreWatchEvent
+	}
+	return rebuildWatchEvent
+}
+
+// rebuildScheduler coalesces bursts of filesystem events into one rebuild.
+type rebuildScheduler struct {
+	cfg   *config.Config
+	mu    sync.Mutex
+	timer *time.Timer
+}
+
+func (s *rebuildScheduler) schedule() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.timer != nil {
+		s.timer.Stop()
+	}
+	s.timer = time.AfterFunc(watchRebuildDelay, s.rebuild)
+}
+
+func (s *rebuildScheduler) rebuild() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	start := time.Now()
+	if _, err := site.Build(s.cfg, s.cfg.Out); err != nil {
+		fmt.Fprintln(os.Stderr, "rebuild error:", err)
+		return
+	}
+	fmt.Printf("rebuilt in %s\n", roundMS(time.Since(start)))
+}
+
 // inVaultOrCustom reports whether a watch event path belongs to the vault or is
-// the custom.scss file (the config directory is watched too, but only changes
-// to custom.scss should trigger a rebuild).
+// the custom.scss / custom-head.html file (the config directory is watched too,
+// but only changes to those files should trigger a rebuild).
 func inVaultOrCustom(cfg *config.Config, p string) bool {
 	ap, err := filepath.Abs(p)
 	if err != nil {
 		return false
 	}
-	if cfg.CustomSCSS != "" {
-		if c, err := filepath.Abs(cfg.CustomSCSS); err == nil && ap == c {
+	for _, custom := range []string{cfg.CustomSCSS, cfg.CustomHead} {
+		if custom == "" {
+			continue
+		}
+		if c, err := filepath.Abs(custom); err == nil && ap == c {
 			return true
 		}
 	}
-	if cfg.CustomHead != "" {
-		if c, err := filepath.Abs(cfg.CustomHead); err == nil && ap == c {
-			return true
-		}
-	}
-	v, err := filepath.Abs(cfg.Vault)
+	vault, err := filepath.Abs(cfg.Vault)
 	if err != nil {
 		return false
 	}
-	return ap == v || strings.HasPrefix(ap, v+string(filepath.Separator))
+	return withinDir(vault, ap)
+}
+
+// withinDir reports whether absPath is root or lies below it. Both paths must
+// be absolute and cleaned, as returned by filepath.Abs.
+func withinDir(root, absPath string) bool {
+	if absPath == root {
+		return true
+	}
+	if root == string(filepath.Separator) {
+		// A filesystem root does not get a second separator appended.
+		return strings.HasPrefix(absPath, root)
+	}
+	return strings.HasPrefix(absPath, root+string(filepath.Separator))
 }
 
 func addWatches(w *fsnotify.Watcher, root, outDir string) {
@@ -434,9 +545,7 @@ func addWatches(w *fsnotify.Watcher, root, outDir string) {
 		if !d.IsDir() {
 			return nil
 		}
-		base := d.Name()
-		switch base {
-		case ".git", ".obsidian", ".trash", "node_modules", ".quartz-go-cache":
+		if _, skip := watchIgnoredDirs[d.Name()]; skip {
 			return filepath.SkipDir
 		}
 		if p != root && sameDir(p, outDir) {
@@ -462,12 +571,11 @@ func shouldIgnoreWatchPath(p, outDir string) bool {
 	if err != nil {
 		return false
 	}
-	if ap == ao || strings.HasPrefix(ap, ao+string(filepath.Separator)) {
+	if withinDir(ao, ap) {
 		return true
 	}
 	for _, part := range strings.Split(filepath.ToSlash(ap), "/") {
-		switch part {
-		case ".git", ".obsidian", ".trash", "node_modules", ".quartz-go-cache":
+		if _, skip := watchIgnoredDirs[part]; skip {
 			return true
 		}
 	}

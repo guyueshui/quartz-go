@@ -59,18 +59,12 @@ func (s *Site) resolveWiki(source *ofm.Doc, n *ofm.WikiLink) {
 	}
 	doc, asset, ambiguous := s.lookupTarget(source, lookupName)
 	if ambiguous {
-		s.Stats.Ambiguous++
-		s.Stats.AmbiguousLinks = append(s.Stats.AmbiguousLinks, LinkIssue{
-			Source: source.RelPath, Target: n.Raw, Reason: "multiple candidates",
-		})
+		s.noteAmbiguous(source, n.Raw)
 	}
 	if doc != nil {
 		if !s.PubSet[doc] {
 			n.Unpublished = true
-			s.Stats.Unpublished++
-			s.Stats.UnpublishedLinks = append(s.Stats.UnpublishedLinks, LinkIssue{
-				Source: source.RelPath, Target: n.Raw, Reason: "target is not published",
-			})
+			s.noteUnpublished(source, n.Raw)
 			return
 		}
 		n.TargetDoc = doc
@@ -104,10 +98,7 @@ func (s *Site) resolveWiki(source *ofm.Doc, n *ofm.WikiLink) {
 		return
 	}
 	n.Broken = true
-	s.Stats.Broken++
-	s.Stats.BrokenLinks = append(s.Stats.BrokenLinks, LinkIssue{
-		Source: source.RelPath, Target: n.Raw, Reason: "not found",
-	})
+	s.brokenLink(source, n.Raw, "not found")
 }
 
 func (s *Site) anchorFragment(n *ofm.WikiLink, target *ofm.Doc, anchor string) string {
@@ -241,66 +232,62 @@ func (s *Site) chooseDoc(source *ofm.Doc, docs []*ofm.Doc) *ofm.Doc {
 	if len(docs) == 1 {
 		return docs[0]
 	}
-	dir := path.Dir(source.RelPath)
-	var sameDir []*ofm.Doc
-	for _, d := range docs {
-		if path.Dir(d.RelPath) == dir {
-			sameDir = append(sameDir, d)
-		}
-	}
-	pool := docs
-	if len(sameDir) == 1 {
-		return sameDir[0]
-	}
-	if len(sameDir) > 1 {
-		pool = sameDir
-	}
-	sorted := append([]*ofm.Doc(nil), pool...)
-	sort.SliceStable(sorted, func(i, j int) bool {
-		di := strings.Count(sorted[i].RelPath, "/")
-		dj := strings.Count(sorted[j].RelPath, "/")
-		if di != dj {
-			return di < dj
-		}
-		if len(sorted[i].RelPath) != len(sorted[j].RelPath) {
-			return len(sorted[i].RelPath) < len(sorted[j].RelPath)
-		}
-		return sorted[i].RelPath < sorted[j].RelPath
-	})
-	return sorted[0]
+	return pickShallowest(
+		preferSameDir(source.RelPath, docs, func(d *ofm.Doc) string { return d.RelPath }),
+		func(d *ofm.Doc) string { return d.RelPath },
+	)
 }
 
 func (s *Site) chooseAsset(source *ofm.Doc, rels []string) string {
 	if len(rels) == 1 {
 		return rels[0]
 	}
-	dir := path.Dir(source.RelPath)
-	var sameDir []string
-	for _, r := range rels {
-		if path.Dir(r) == dir {
-			sameDir = append(sameDir, r)
+	return pickShallowest(
+		preferSameDir(source.RelPath, rels, func(r string) string { return r }),
+		func(r string) string { return r },
+	)
+}
+
+// preferSameDir narrows a candidate pool to the source's directory when that
+// leaves a single candidate, or to the same-directory candidates when there are
+// several. Otherwise the whole pool is returned.
+func preferSameDir[T any](sourceRel string, items []T, pathOf func(T) string) []T {
+	if len(items) <= 1 {
+		return items
+	}
+	dir := path.Dir(sourceRel)
+	var same []T
+	for _, item := range items {
+		if path.Dir(pathOf(item)) == dir {
+			same = append(same, item)
 		}
 	}
-	pool := rels
-	if len(sameDir) == 1 {
-		return sameDir[0]
+	if len(same) > 0 {
+		return same
 	}
-	if len(sameDir) > 1 {
-		pool = sameDir
-	}
-	sorted := append([]string(nil), pool...)
+	return items
+}
+
+// pickShallowest returns the item with the shallowest, shortest, then
+// lexicographically smallest path. Ties keep their input order.
+func pickShallowest[T any](items []T, pathOf func(T) string) T {
+	sorted := append([]T(nil), items...)
 	sort.SliceStable(sorted, func(i, j int) bool {
-		di := strings.Count(sorted[i], "/")
-		dj := strings.Count(sorted[j], "/")
-		if di != dj {
-			return di < dj
-		}
-		if len(sorted[i]) != len(sorted[j]) {
-			return len(sorted[i]) < len(sorted[j])
-		}
-		return sorted[i] < sorted[j]
+		return preferPath(pathOf(sorted[i]), pathOf(sorted[j]))
 	})
 	return sorted[0]
+}
+
+// preferPath orders vault paths deterministically by folder depth, then path
+// length, then lexicographic order.
+func preferPath(a, b string) bool {
+	if da, db := strings.Count(a, "/"), strings.Count(b, "/"); da != db {
+		return da < db
+	}
+	if len(a) != len(b) {
+		return len(a) < len(b)
+	}
+	return a < b
 }
 
 // ------------------------------------------------------------- markdown links
@@ -320,30 +307,42 @@ func splitDest(dest string) (string, string) {
 	return dest, ""
 }
 
-func (s *Site) resolveMarkdownLink(source *ofm.Doc, l *ast.Link) {
-	s.Stats.Links++
-	dest := string(l.Destination)
+// localDestPath resolves an internal markdown destination to a cleaned
+// vault-relative path plus its raw fragment. ok is false for external links,
+// root fragment links (starting with '#') and empty paths.
+func localDestPath(source *ofm.Doc, dest string) (rel, frag string, ok bool) {
 	if !internalDest(dest) {
-		return
+		return "", "", false
 	}
 	p, frag := splitDest(dest)
 	if dec, err := url.PathUnescape(p); err == nil {
 		p = dec
 	}
 	if p == "" {
-		return
+		return "", "", false
 	}
-	rel := p
 	if strings.HasPrefix(p, "/") {
 		rel = strings.TrimPrefix(p, "/")
 	} else {
 		rel = path.Join(path.Dir(source.RelPath), p)
 	}
-	rel = path.Clean(rel)
-	if rel == ".." || strings.HasPrefix(rel, "../") {
-		s.brokenLink(source, string(l.Destination), "path escapes vault")
-		l.Destination = []byte("#")
-		l.SetAttributeString("class", []byte("internal-link broken"))
+	return path.Clean(rel), frag, true
+}
+
+func escapesVault(rel string) bool {
+	return rel == ".." || strings.HasPrefix(rel, "../")
+}
+
+func (s *Site) resolveMarkdownLink(source *ofm.Doc, l *ast.Link) {
+	s.Stats.Links++
+	dest := string(l.Destination)
+	rel, frag, ok := localDestPath(source, dest)
+	if !ok {
+		return
+	}
+	if escapesVault(rel) {
+		s.brokenLink(source, dest, "path escapes vault")
+		markBrokenLink(l)
 		return
 	}
 	key := normalizeRel(strings.TrimSuffix(rel, ".md"))
@@ -357,13 +356,7 @@ func (s *Site) resolveMarkdownLink(source *ofm.Doc, l *ast.Link) {
 		return
 	}
 	if r, ok := s.AssetByPath[normalizeRel(rel)]; ok {
-		s.ReferencedAssets[r] = true
-		href := slug.AssetHref(source.Slug, r)
-		if frag != "" {
-			href += "#" + frag
-		}
-		l.Destination = []byte(href)
-		l.SetAttributeString("class", []byte("internal-link asset"))
+		s.linkToAsset(source, l, r, frag)
 		return
 	}
 	// Fallback: match by basename (lenient, like Obsidian's link resolution).
@@ -372,24 +365,29 @@ func (s *Site) resolveMarkdownLink(source *ofm.Doc, l *ast.Link) {
 		s.linkToDoc(source, l, docs, frag)
 		return
 	}
-	if ep := s.findExtraTarget(source, rel); ep != nil {
-		s.linkToExtra(source, l, ep, frag)
-		return
-	}
 	if rels := s.AssetByBase[normalizeName(path.Base(rel))]; len(rels) > 0 {
-		r := s.chooseAsset(source, rels)
-		s.ReferencedAssets[r] = true
-		href := slug.AssetHref(source.Slug, r)
-		if frag != "" {
-			href += "#" + frag
-		}
-		l.Destination = []byte(href)
-		l.SetAttributeString("class", []byte("internal-link asset"))
+		s.linkToAsset(source, l, s.chooseAsset(source, rels), frag)
 		return
 	}
-	s.brokenLink(source, string(l.Destination), "not found")
+	s.brokenLink(source, dest, "not found")
+	markBrokenLink(l)
+}
+
+func markBrokenLink(l *ast.Link) {
 	l.Destination = []byte("#")
 	l.SetAttributeString("class", []byte("internal-link broken"))
+}
+
+// linkToAsset rewrites a markdown link to an attachment URL and records the
+// attachment as referenced.
+func (s *Site) linkToAsset(source *ofm.Doc, l *ast.Link, assetRel, frag string) {
+	s.ReferencedAssets[assetRel] = true
+	href := slug.AssetHref(source.Slug, assetRel)
+	if frag != "" {
+		href += "#" + frag
+	}
+	l.Destination = []byte(href)
+	l.SetAttributeString("class", []byte("internal-link asset"))
 }
 
 func (s *Site) linkToExtra(source *ofm.Doc, l *ast.Link, ep *ExtraPage, frag string) {
@@ -405,16 +403,10 @@ func (s *Site) linkToExtra(source *ofm.Doc, l *ast.Link, ep *ExtraPage, frag str
 func (s *Site) linkToDoc(source *ofm.Doc, l *ast.Link, docs []*ofm.Doc, frag string) {
 	doc := s.chooseDoc(source, docs)
 	if len(docs) > 1 {
-		s.Stats.Ambiguous++
-		s.Stats.AmbiguousLinks = append(s.Stats.AmbiguousLinks, LinkIssue{
-			Source: source.RelPath, Target: string(l.Destination), Reason: "multiple candidates",
-		})
+		s.noteAmbiguous(source, string(l.Destination))
 	}
 	if !s.PubSet[doc] {
-		s.Stats.Unpublished++
-		s.Stats.UnpublishedLinks = append(s.Stats.UnpublishedLinks, LinkIssue{
-			Source: source.RelPath, Target: string(l.Destination), Reason: "target is not published",
-		})
+		s.noteUnpublished(source, string(l.Destination))
 		l.SetAttributeString("class", []byte("internal-link unpublished"))
 		l.Destination = []byte("#")
 		return
@@ -453,25 +445,8 @@ func (s *Site) markdownFragment(dest *ofm.Doc, frag string) (string, string) {
 }
 
 func (s *Site) resolveImage(source *ofm.Doc, img *ast.Image) {
-	dest := string(img.Destination)
-	if !internalDest(dest) {
-		return
-	}
-	p, frag := splitDest(dest)
-	if dec, err := url.PathUnescape(p); err == nil {
-		p = dec
-	}
-	if p == "" {
-		return
-	}
-	rel := p
-	if strings.HasPrefix(p, "/") {
-		rel = strings.TrimPrefix(p, "/")
-	} else {
-		rel = path.Join(path.Dir(source.RelPath), p)
-	}
-	rel = path.Clean(rel)
-	if rel == ".." || strings.HasPrefix(rel, "../") {
+	rel, frag, ok := localDestPath(source, string(img.Destination))
+	if !ok || escapesVault(rel) {
 		return
 	}
 	var assetRel string
@@ -544,6 +519,20 @@ func (s *Site) brokenLink(source *ofm.Doc, target, reason string) {
 	})
 }
 
+func (s *Site) noteAmbiguous(source *ofm.Doc, target string) {
+	s.Stats.Ambiguous++
+	s.Stats.AmbiguousLinks = append(s.Stats.AmbiguousLinks, LinkIssue{
+		Source: source.RelPath, Target: target, Reason: "multiple candidates",
+	})
+}
+
+func (s *Site) noteUnpublished(source *ofm.Doc, target string) {
+	s.Stats.Unpublished++
+	s.Stats.UnpublishedLinks = append(s.Stats.UnpublishedLinks, LinkIssue{
+		Source: source.RelPath, Target: target, Reason: "target is not published",
+	})
+}
+
 func (s *Site) warnf(format string, args ...any) {
 	if len(s.Stats.Warnings) < 200 {
 		s.Stats.Warnings = append(s.Stats.Warnings, fmt.Sprintf(format, args...))
@@ -552,7 +541,18 @@ func (s *Site) warnf(format string, args ...any) {
 
 // ------------------------------------------------------------- embeds
 
+const maxEmbedDepth = 5
+
 func (s *Site) finalizeEmbeds() {
+	embeds := s.collectEmbeds()
+	breakEmbedCycles(s.Published, embeds)
+	limitEmbedDepth(s.Published, embeds, maxEmbedDepth)
+	s.propagateEmbedFlags(embeds)
+}
+
+// collectEmbeds finds every embeddable wikilink pointing at a published note
+// and marks it for expansion.
+func (s *Site) collectEmbeds() map[*ofm.Doc][]*ofm.WikiLink {
 	embeds := make(map[*ofm.Doc][]*ofm.WikiLink, len(s.Published))
 	for _, doc := range s.Published {
 		var list []*ofm.WikiLink
@@ -567,9 +567,12 @@ func (s *Site) finalizeEmbeds() {
 		})
 		embeds[doc] = list
 	}
+	return embeds
+}
 
-	// Break cycles: any DFS back edge is not expanded.
-	state := make(map[*ofm.Doc]int, len(s.Published))
+// breakEmbedCycles disables expansion for any embed that closes a cycle.
+func breakEmbedCycles(published []*ofm.Doc, embeds map[*ofm.Doc][]*ofm.WikiLink) {
+	state := make(map[*ofm.Doc]int, len(published))
 	var dfs func(d *ofm.Doc)
 	dfs = func(d *ofm.Doc) {
 		state[d] = 1
@@ -584,14 +587,16 @@ func (s *Site) finalizeEmbeds() {
 		}
 		state[d] = 2
 	}
-	for _, d := range s.Published {
+	for _, d := range published {
 		if state[d] == 0 {
 			dfs(d)
 		}
 	}
+}
 
-	// Depth limit: longest embedding path from each doc.
-	height := make(map[*ofm.Doc]int, len(s.Published))
+// limitEmbedDepth disables embeds whose expanded chain would exceed maxDepth.
+func limitEmbedDepth(published []*ofm.Doc, embeds map[*ofm.Doc][]*ofm.WikiLink, maxDepth int) {
+	height := make(map[*ofm.Doc]int, len(published))
 	var hgt func(d *ofm.Doc) int
 	hgt = func(d *ofm.Doc) int {
 		if v, ok := height[d]; ok {
@@ -610,19 +615,21 @@ func (s *Site) finalizeEmbeds() {
 		height[d] = best
 		return best
 	}
-	for _, d := range s.Published {
+	for _, d := range published {
 		hgt(d)
 	}
-	const maxEmbedDepth = 5
-	for _, d := range s.Published {
+	for _, d := range published {
 		for _, wl := range embeds[d] {
-			if wl.Expand && 1+height[wl.TargetDoc] > maxEmbedDepth {
+			if wl.Expand && 1+height[wl.TargetDoc] > maxDepth {
 				wl.Expand = false
 			}
 		}
 	}
+}
 
-	// Propagate math/mermaid needs through expandable embeds.
+// propagateEmbedFlags records per-note math/mermaid needs, including needs
+// inherited through expandable embeds.
+func (s *Site) propagateEmbedFlags(embeds map[*ofm.Doc][]*ofm.WikiLink) {
 	s.useMath = map[*ofm.Doc]bool{}
 	s.useMermaid = map[*ofm.Doc]bool{}
 	memo := make(map[*ofm.Doc][2]bool, len(s.Published))

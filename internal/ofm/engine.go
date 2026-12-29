@@ -19,7 +19,8 @@ type Options struct {
 	// StrictLineBreaks=true: a single newline is a soft space break (CommonMark).
 	// false: a single newline renders as <br> (Obsidian default).
 	StrictLineBreaks bool
-	// RawHTML: "allow" passes raw HTML through (Obsidian default), otherwise escapes it.
+	// RawHTML: "escape" escapes raw HTML; any other value (including "" and
+	// "allow") passes it through (Obsidian default).
 	RawHTML string
 }
 
@@ -36,7 +37,14 @@ type Engine struct {
 func NewEngine(opts Options) *Engine {
 	e := &Engine{opts: opts}
 	e.nr = &nodeRenderer{engine: e}
+	e.md = goldmark.New(e.goldmarkOptions(opts)...)
+	return e
+}
 
+// goldmarkOptions assembles the extensions, parsers, AST transformers and
+// renderer hooks that make up Obsidian Flavored Markdown. Registration lives in
+// one place so new syntax can be added without changing Engine construction.
+func (e *Engine) goldmarkOptions(opts Options) []goldmark.Option {
 	mdOpts := []goldmark.Option{
 		goldmark.WithExtensions(extension.GFM, extension.Footnote),
 		goldmark.WithParserOptions(
@@ -66,8 +74,7 @@ func NewEngine(opts Options) *Engine {
 	if !opts.StrictLineBreaks {
 		mdOpts = append(mdOpts, goldmark.WithRendererOptions(html.WithHardWraps()))
 	}
-	e.md = goldmark.New(mdOpts...)
-	return e
+	return mdOpts
 }
 
 func (e *Engine) Parse(body []byte) ast.Node {
@@ -76,6 +83,16 @@ func (e *Engine) Parse(body []byte) ast.Node {
 
 func (e *Engine) render(w io.Writer, source []byte, node ast.Node) error {
 	return e.md.Renderer().Render(w, source, node)
+}
+
+// renderToBytes renders through the internal renderer. The caller must hold
+// renderMu.
+func (e *Engine) renderToBytes(source []byte, node ast.Node) ([]byte, error) {
+	var b bytes.Buffer
+	if err := e.render(&b, source, node); err != nil {
+		return nil, err
+	}
+	return b.Bytes(), nil
 }
 
 func (e *Engine) Render(w io.Writer, source []byte, node ast.Node) error {
@@ -93,20 +110,14 @@ func (e *Engine) RenderToBytesWithBaseHook(source []byte, node ast.Node, hook fu
 	old := e.nr.baseHook
 	e.nr.baseHook = hook
 	defer func() { e.nr.baseHook = old }()
-	var b bytes.Buffer
-	if err := e.render(&b, source, node); err != nil {
-		return nil, err
-	}
-	return b.Bytes(), nil
+	return e.renderToBytes(source, node)
 }
 
 // RenderToBytes renders an AST subtree.
 func (e *Engine) RenderToBytes(source []byte, node ast.Node) ([]byte, error) {
-	var b bytes.Buffer
-	if err := e.Render(&b, source, node); err != nil {
-		return nil, err
-	}
-	return b.Bytes(), nil
+	e.renderMu.Lock()
+	defer e.renderMu.Unlock()
+	return e.renderToBytes(source, node)
 }
 
 // RenderFresh parses a small markdown fragment and renders it (used by the server later).
