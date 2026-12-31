@@ -21,12 +21,15 @@ type baseSort struct {
 // baseView is one rendered view of a base. Filters are evaluated on top of the
 // base-level filters; Order is the column/property order shown by the view.
 type baseView struct {
-	Type    string
-	Name    string
-	Filters any
-	Order   []string
-	Sort    []baseSort
-	Limit   int
+	Type string
+	Name string
+	// NameImplicit is true when Name was derived from the view type because the
+	// base did not supply one; display labels localize such names.
+	NameImplicit bool
+	Filters      any
+	Order        []string
+	Sort         []baseSort
+	Limit        int
 }
 
 // baseDef is a parsed .base definition.
@@ -85,9 +88,10 @@ func parseBaseDef(raw map[string]any) *baseDef {
 
 func defaultBaseViews() []baseView {
 	return []baseView{{
-		Type:  defaultBaseViewType,
-		Name:  "Table",
-		Order: []string{"file.name"},
+		Type:         defaultBaseViewType,
+		Name:         "Table",
+		NameImplicit: true,
+		Order:        []string{"file.name"},
 	}}
 }
 
@@ -141,7 +145,11 @@ func parseBaseView(vm map[string]any) baseView {
 		v.Type = defaultBaseViewType
 	}
 	if v.Name == "" || v.Name == "<nil>" {
+		// Keep the historical English fallback for view matching/sorting, but
+		// remember that the name was not user-supplied so display can be
+		// localized (UIText.ViewTypeName).
 		v.Name = v.Type
+		v.NameImplicit = true
 	}
 	switch lim := vm["limit"].(type) {
 	case int:

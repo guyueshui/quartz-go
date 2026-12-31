@@ -32,6 +32,14 @@
       var hoveringLink = previewLink && previewLink.matches && previewLink.matches(':hover');
       if (!hoveringLink) hide();
     });
+    // Hash-only links inside the fragment (footnotes, backrefs, heading
+    // anchors) jump inside the popover rather than the host page.
+    popoverEl.addEventListener('click', function (e) {
+      var inner = popoverEl.querySelector('.popover-inner');
+      if (!inner) return;
+      if (!util.handlePreviewAnchorClick(e, inner)) return;
+      if (previewHideTimer) { clearTimeout(previewHideTimer); previewHideTimer = null; }
+    });
     return popoverEl;
   }
 
@@ -88,7 +96,7 @@
       var targetId = 'popover-internal-' + decodeURIComponent(hash.slice(1));
       var ids = inner.querySelectorAll('[id]');
       for (var i = 0; i < ids.length; i++) {
-        if (ids[i].id === targetId) { inner.scrollTop = ids[i].offsetTop - 12; return; }
+        if (ids[i].id === targetId) { util.scrollPreviewTarget(ids[i], false); return; }
       }
     } catch (e) {}
   }
@@ -104,10 +112,12 @@
       if (previewLink !== link) return;
       inner.innerHTML = html;
       util.prefixIDs(inner, 'popover-internal-');
+      util.prefixAnchors(inner, 'popover-internal-');
       util.rebaseURLs(inner, url);
       if (QG.ui) QG.ui.wrapTables(inner);
       position();
       QG.media.renderMath(inner);
+      QG.media.renderMermaid(inner);
       scrollToHash(inner, url.hash);
     }).catch(function () {
       if (previewLink === link) hide();

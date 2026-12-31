@@ -28,3 +28,7 @@ $titleFont: "Schibsted Grotesk", system-ui, "Segoe UI", Roboto, Helvetica, Arial
 $headerFont: "Schibsted Grotesk", system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol" !default;
 $bodyFont: "Source Sans Pro", system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol" !default;
 $codeFont: "IBM Plex Mono", ui-monospace, SFMono-Regular, SF Mono, Menlo, monospace !default;
+// Tag font. null means "use $codeFont"; set it in custom.scss to give tags
+// their own family. Resolved when the CSS custom properties are emitted so it
+// also follows a $codeFont override made in custom.scss.
+$tagFont: null !default;

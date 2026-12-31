@@ -1,6 +1,7 @@
 # 技术栈评估与建议
 
 > 版本：v1.0（决策已确认）｜配套文档：`docs/REQUIREMENTS.md`
+> 说明：本文第 1–6 节是选型与已确认决策记录，保留原文；实际落地的包结构、前端形态与尚未兑现的工程项见文末「8. 当前实现现状（2026-12-30 按代码核对）」。
 
 ## 1. 结论
 
@@ -127,8 +128,43 @@ quartz-go/
 | T7 | HTML 模板用 `html/template`。 |
 | T8 | 代码高亮：构建期 chroma。 |
 
-## 7. 下一步
+## 7. 下一步（原始计划，保留）
 
 1. M1：搭骨架 + OFM 解析 + 链接解析 + 静态输出 + 黄金样本。
 2. 用同一台机器测一次 Quartz v4 基线耗时，作为性能对比起点。
 3. M2–M3：反链/图/搜索/增量/SPA/性能压测。
+
+现状见下一节：第 1、3 项的大部分功能已经落地，第 2 项的基线测量与黄金样本对比仍未做。
+
+## 8. 当前实现现状（2026-12-30 按代码核对）
+
+### 8.1 实际依赖与版本
+
+- Go `1.27.3`（`go.mod`）。
+- `github.com/yuin/goldmark v1.8.8`（GFM + `extension.Footnote` 引用式脚注）；`gopkg.in/yaml.v3`；`github.com/alecthomas/chroma/v2 v2.27.0`；`github.com/bep/golibsass v1.2.0`（cgo LibSass，需要 C/C++ 编译器）；`github.com/fsnotify/fsnotify v1.10.1`；`golang.org/x/text v0.45.0`（NFC 归一）。
+- 前端不是 TS/esbuild 构建产物：`internal/assets/static/` 里是手写 vanilla JS（`app.js`、`qg-core.js`、`qg-theme.js`、`qg-media.js`、`qg-preview.js`、`qg-search.js`、`qg-graph.js`、`qg-ui.js`、`qg-spa.js`）与第三方库（KaTeX 0.19.2、Mermaid 13.0.0、d3 7.9.2），全部通过 `go:embed` 打包；没有 `web/` 目录与打包步骤。
+- 模板是 `internal/assets/templates/note.html`（单个 `html/template`），样式 `internal/assets/styles/*.scss` 在构建期编译。
+
+### 8.2 实际包结构（与 3.2 的建议划分对照）
+
+| 3.2 建议 | 实际 |
+|---|---|
+| `cmd/qg/main.go` | 存在；`build`/`doctor`/`serve`/`version`、静态文件服务与 fsnotify watch 都在这里 |
+| `internal/vault/` | 存在：扫描、忽略、`.obsidian/app.json`（只消费 `strictLineBreaks`） |
+| `internal/frontmatter/` | 存在：YAML 拆分 |
+| `internal/markdown/` | 实际名为 `internal/ofm/`：goldmark 扩展（wikilink/embed/highlight/math/tag/callout/footnote/blockid/comment）、嵌入 id 隔离（`html_ids.go`） |
+| `internal/linkresolve/`、`model/`、`render/`、`emit/` | 合并为 `internal/site/`：链接解析、反链、标签/目录、页面渲染与输出、doctor、Canvas、Bases |
+| `internal/search/` | 未独立：`internal/site/search.go` 生成 `contentIndex.json`，搜索匹配在前端 `qg-search.js` |
+| `internal/graph/` | 未独立：`internal/site/graph.go` 构建图与确定性布局 |
+| `internal/server/` | 未独立：`serve` 在 `cmd/qg/main.go`，无 SSE |
+| `internal/cache/` | 未实现（无增量缓存） |
+| 其他 | `internal/slug/`、`internal/glob/`、`internal/config/`、`internal/assets/` |
+
+### 8.3 三阶段落地对照
+
+- 「两阶段链接解析」「构建期确定性布局」「构建期 chroma」「KaTeX/Mermaid 按需加载」「附件按引用拷贝」：已实现。
+- 「搜索：构建期倒排 + 客户端排序」：实际是**没有倒排**的全量 `contentIndex.json`（每页 slug/url/title/tags/content），客户端做子串匹配与打分。
+- 「增量缓存：manifest + 依赖失效」：**未实现**；watch 与 `serve` 每次全量构建。
+- 「性能工程清单」：worker pool（`runtime.NumCPU()`）已用于解析与渲染；模板 ParseFS 一次复用；`--profile` 有阶段耗时；**无**最慢文件 Top N、无预压缩 embed 资源、无基准测试（`go test -bench` 结果为 0 个）。
+- 「Obsidian 真实行为校准」：未见 Obsidian 插件导出的 ground truth 测试；已有单元测试 77 个（`internal/site`）+ 35 个（`internal/ofm`）+ 其他包的测试与端到端 fixture。
+- 「下一步」中的 M2–M3 功能状态与未做项：详见 `docs/REQUIREMENTS.md` 第 12 节。

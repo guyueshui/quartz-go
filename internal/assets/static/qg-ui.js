@@ -16,7 +16,25 @@
   // ------------------------------------------------------ click delegation
   // Bases multi-view tabs: scoped to the nearest .bases-page so top-level
   // pages and embedded bases (possibly several per page) switch independently.
-  function selectBasesTab(page, tab) {
+  // Top-level Base pages mirror the selected view in the URL (`?view=<id>`),
+  // which survives a reload or a shared link. Embedded Bases never touch the
+  // URL. A query parameter (rather than a hash) keeps SPA hash handling and
+  // scrollToHash out of it: the URL changes but no anchor navigation happens.
+  function isTopLevelBase(page) {
+    return !!page && !page.closest('.bases-embed');
+  }
+
+  function syncBasesViewURL(page, id) {
+    if (!isTopLevelBase(page) || !window.history || !history.replaceState) return;
+    try {
+      var url = new URL(window.location.href);
+      if (!id || id === '0') url.searchParams.delete('view');
+      else url.searchParams.set('view', id);
+      history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+    } catch (e) {}
+  }
+
+  function selectBasesTab(page, tab, skipURL) {
     var id = tab.getAttribute('data-bases-tab');
     if (id === null) return;
     var tabs = page.querySelectorAll('.bases-tab');
@@ -24,11 +42,46 @@
       var active = tabs[i].getAttribute('data-bases-tab') === id;
       tabs[i].classList.toggle('is-active', active);
       tabs[i].setAttribute('aria-selected', active ? 'true' : 'false');
+      // Roving tabindex: only the selected tab participates in the Tab order;
+      // Left/Right arrows move between tabs.
+      tabs[i].setAttribute('tabindex', active ? '0' : '-1');
     }
     var panels = page.querySelectorAll('[data-bases-panel]');
     for (var j = 0; j < panels.length; j++) {
       panels[j].hidden = panels[j].getAttribute('data-bases-panel') !== id;
     }
+    if (!skipURL) syncBasesViewURL(page, id);
+  }
+
+  // Restores the view named by the page URL after load or SPA navigation and
+  // canonicalises the query parameter to match the displayed view: view 0 is
+  // represented by no `view` parameter (the same form syncBasesViewURL
+  // writes), while values that match no rendered view fall back to view 0.
+  // Called from setupCanvas(), which afterNav() runs on every page swap.
+  function restoreBasesViewFromURL() {
+    var params;
+    try { params = new URLSearchParams(window.location.search); } catch (e) { return; }
+    var want = params.get('view');
+    var pages = document.querySelectorAll('.bases-page');
+    var page = null;
+    for (var i = 0; i < pages.length; i++) {
+      if (isTopLevelBase(pages[i])) { page = pages[i]; break; }
+    }
+    if (!page) return;
+    var selected = '0';
+    if (want !== null && /^\d+$/.test(want)) {
+      var id = String(parseInt(want, 10));
+      var tabs = page.querySelectorAll('.bases-tab');
+      for (var j = 0; j < tabs.length; j++) {
+        if (tabs[j].getAttribute('data-bases-tab') === id) {
+          selectBasesTab(page, tabs[j], true);
+          selected = id;
+          break;
+        }
+      }
+    }
+    var canonical = selected === '0' ? null : selected;
+    if (want !== null && want !== canonical) syncBasesViewURL(page, selected);
   }
 
   function init() {
@@ -44,7 +97,7 @@
         return;
       }
 
-      // callouts: clicking the title or the fold icon toggles the body
+      // callouts: clicking the title or the fold button toggles the body
       var calloutTitle = t.closest('.callout-title');
       if (t.closest('.fold-callout-icon') || calloutTitle) {
         if (calloutTitle && t.closest('a')) return; // links inside titles keep working
@@ -54,6 +107,10 @@
           var calloutContent = callout.querySelector('.callout-content');
           if (calloutContent) {
             calloutContent.style.gridTemplateRows = callout.classList.contains('is-collapsed') ? '0fr' : '1fr';
+          }
+          var foldBtn = callout.querySelector('.fold-callout-icon');
+          if (foldBtn) {
+            foldBtn.setAttribute('aria-expanded', callout.classList.contains('is-collapsed') ? 'false' : 'true');
           }
         }
         return;
@@ -65,7 +122,13 @@
         tocBtn.classList.toggle('collapsed');
         tocBtn.setAttribute('aria-expanded', tocBtn.getAttribute('aria-expanded') === 'true' ? 'false' : 'true');
         var tocContent = tocBtn.nextElementSibling;
-        if (tocContent) tocContent.classList.toggle('collapsed');
+        if (tocContent) {
+          tocContent.classList.toggle('collapsed');
+          // Collapsed TOC links are hidden with visibility:hidden; inert keeps
+          // them out of the tab order as well.
+          if (tocContent.classList.contains('collapsed')) tocContent.setAttribute('inert', '');
+          else tocContent.removeAttribute('inert');
+        }
         return;
       }
 
@@ -78,7 +141,9 @@
           var outer = folder.nextElementSibling;
           if (outer) {
             outer.classList.toggle('open');
-            saveFolderState(folder.dataset.folderpath, !outer.classList.contains('open'));
+            var expanded = outer.classList.contains('open');
+            folderIcon.setAttribute('aria-expanded', String(expanded));
+            saveFolderState(folder.dataset.folderpath, !expanded);
           }
         }
         return;
@@ -90,15 +155,43 @@
         var explorer = expBtn.closest('.explorer');
         if (explorer) {
           explorer.classList.toggle('collapsed');
-          var expanded = String(!explorer.classList.contains('collapsed'));
-          var toggles = explorer.querySelectorAll('.explorer-toggle[aria-expanded]');
-          for (var i = 0; i < toggles.length; i++) toggles[i].setAttribute('aria-expanded', expanded);
+          syncExplorerAria(explorer);
         }
       }
     });
 
+    // On narrow screens the Explorer is a full-screen overlay. Picking a link
+    // inside it should dismiss it (and release the scroll lock) even when the
+    // click is handled without an SPA swap.
+    document.addEventListener('click', function (e) {
+      var t = e.target;
+      if (!t || !t.closest) return;
+      var link = t.closest('.explorer-content a');
+      if (!link) return;
+      var explorer = link.closest('.explorer');
+      if (!explorer || !isMobileLayout()) return;
+      explorer.classList.add('collapsed');
+      syncExplorerAria(explorer);
+    });
+
+    window.addEventListener('resize', function () {
+      var explorer = document.querySelector('.explorer');
+      if (explorer) syncExplorerAria(explorer);
+      else document.body.classList.remove('explorer-open');
+      syncTopbarHeight();
+    });
+
     // Left/Right arrows move between tabs and activate them (roving focus).
     document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && isMobileLayout() && document.body.classList.contains('explorer-open')) {
+        var explorer = document.querySelector('.explorer');
+        if (explorer) {
+          explorer.classList.add('collapsed');
+          syncExplorerAria(explorer);
+          e.preventDefault();
+        }
+        return;
+      }
       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
       var tab = e.target && e.target.closest ? e.target.closest('.bases-tab') : null;
       if (!tab) return;
@@ -116,6 +209,73 @@
   }
 
   // --------------------------------------------------------- explorer
+  var MOBILE_QUERY = '(max-width: 800px)';
+
+  function isMobileLayout() {
+    return window.matchMedia ? window.matchMedia(MOBILE_QUERY).matches : window.innerWidth <= 800;
+  }
+
+  // The mobile toggle and the desktop fold button share `.explorer-toggle`;
+  // both carry aria-expanded and must agree with the `.collapsed` state. The
+  // mobile overlay also locks page scrolling and behaves like a modal dialog:
+  // the rest of the page is inert while it is open.
+  function syncExplorerAria(explorer) {
+    if (!explorer) return;
+    var expanded = !explorer.classList.contains('collapsed');
+    var toggles = explorer.querySelectorAll('.explorer-toggle');
+    for (var i = 0; i < toggles.length; i++) toggles[i].setAttribute('aria-expanded', String(expanded));
+    var mobileToggle = explorer.querySelector('.explorer-toggle[data-mobile="true"]');
+    var wasLocked = document.body.classList.contains('explorer-open');
+    var locked = !!mobileToggle && isMobileLayout() && expanded;
+    document.body.classList.toggle('explorer-open', locked);
+
+    // Modal semantics for the mobile drawer.
+    var content = explorer.querySelector('.explorer-content');
+    if (content) {
+      if (locked) {
+        if (!content.hasAttribute('data-qg-role')) {
+          content.setAttribute('data-qg-role', content.getAttribute('role') || '');
+        }
+        content.setAttribute('role', 'dialog');
+        content.setAttribute('aria-modal', 'true');
+        content.setAttribute('aria-label', util.pick('Explorer', '探索'));
+      } else if (content.hasAttribute('data-qg-role')) {
+        var saved = content.getAttribute('data-qg-role');
+        if (saved) content.setAttribute('role', saved);
+        else content.removeAttribute('role');
+        content.removeAttribute('aria-modal');
+        content.removeAttribute('aria-label');
+        content.removeAttribute('data-qg-role');
+      }
+    }
+
+    var root = document.getElementById('quartz-root');
+    if (root) {
+      var others = root.querySelectorAll('.center, .sidebar.right, .sidebar.left > *:not(.explorer)');
+      for (var j = 0; j < others.length; j++) {
+        if (locked) {
+          others[j].setAttribute('inert', '');
+          others[j].setAttribute('data-explorer-inert', '1');
+        } else if (others[j].getAttribute('data-explorer-inert') === '1') {
+          others[j].removeAttribute('inert');
+          others[j].removeAttribute('data-explorer-inert');
+        }
+      }
+    }
+
+    if (locked && !wasLocked) {
+      // Move focus into the drawer so keyboard and screen-reader users land on
+      // its content instead of the inert page behind it.
+      var target = content ? content.querySelector('a, button') : null;
+      if (target) {
+        try { target.focus({ preventScroll: true }); } catch (e) { target.focus(); }
+      }
+    } else if (!locked && wasLocked && mobileToggle) {
+      // Return focus to the toggle that opened the drawer.
+      try { mobileToggle.focus({ preventScroll: true }); } catch (e) { mobileToggle.focus(); }
+    }
+  }
+
   function saveFolderState(path, collapsed) {
     if (!path) return;
     try {
@@ -140,6 +300,19 @@
       var outer = containers[i].nextElementSibling;
       if (!outer) continue;
       if (map[p]) outer.classList.remove('open'); else outer.classList.add('open');
+    }
+    syncFolderAria();
+  }
+
+  // Folder rows are buttons; their aria-expanded mirrors the visible state of
+  // the following .folder-outer list.
+  function syncFolderAria() {
+    var icons = document.querySelectorAll('.folder-icon');
+    for (var i = 0; i < icons.length; i++) {
+      var ic = icons[i];
+      var folder = ic.closest('.folder-container');
+      var outer = folder ? folder.nextElementSibling : null;
+      if (outer) ic.setAttribute('aria-expanded', String(outer.classList.contains('open')));
     }
   }
 
@@ -168,6 +341,7 @@
         }
       }
     }
+    syncFolderAria();
   }
 
   function setupExplorer() {
@@ -178,8 +352,10 @@
     // open the tree (the CSS sibling rule keeps display:none).
     var hidden = explorer.querySelectorAll('.hide-until-loaded');
     for (var i = 0; i < hidden.length; i++) hidden[i].classList.remove('hide-until-loaded');
-    if (window.innerWidth <= 800) explorer.classList.add('collapsed');
+    if (isMobileLayout()) explorer.classList.add('collapsed');
     restoreFolderState();
+    syncFolderAria();
+    syncExplorerAria(explorer);
   }
 
   // --------------------------------------------------------- TOC scroll spy
@@ -229,6 +405,74 @@
     return trailingNewline ? out + '\n' : out;
   }
 
+  var toastTimer = null;
+
+  // Visible, non-modal feedback for clipboard failures (for example an http
+  // LAN origin where the async Clipboard API is absent).
+  function showToast(message) {
+    var toast = document.getElementById('qg-toast');
+    if (!toast) {
+      toast = document.createElement('div');
+      toast.id = 'qg-toast';
+      toast.className = 'qg-toast';
+      toast.setAttribute('role', 'status');
+      toast.setAttribute('aria-live', 'polite');
+      document.body.appendChild(toast);
+    }
+    toast.textContent = message;
+    toast.classList.add('qg-toast-visible');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      toast.classList.remove('qg-toast-visible');
+      toastTimer = null;
+    }, 2600);
+  }
+
+  // Legacy synchronous copy used when navigator.clipboard is unavailable
+  // (insecure context) or rejects (permission / focus loss).
+  function legacyCopy(text) {
+    var prevFocus = document.activeElement;
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.setAttribute('aria-hidden', 'true');
+    ta.style.position = 'fixed';
+    ta.style.top = '0';
+    ta.style.left = '-9999px';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    var ok = false;
+    try {
+      ta.focus();
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+      ok = document.execCommand('copy');
+    } catch (e) {
+      ok = false;
+    }
+    ta.remove();
+    if (prevFocus && prevFocus.focus && prevFocus.isConnected) {
+      try { prevFocus.focus({ preventScroll: true }); } catch (e) { try { prevFocus.focus(); } catch (e2) {} }
+    }
+    return ok;
+  }
+
+  // Resolves true on success; falls back to execCommand and reports failure
+  // through `onFail`.
+  function copyText(text, onSuccess, onFail) {
+    function fallback() {
+      if (legacyCopy(text)) onSuccess();
+      else onFail();
+    }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(onSuccess, fallback);
+        return;
+      }
+    } catch (e) {}
+    fallback();
+  }
+
   function setupClipboard() {
     var pres = document.querySelectorAll('pre');
     for (var i = 0; i < pres.length; i++) {
@@ -241,24 +485,24 @@
       var btn = document.createElement('button');
       btn.className = 'clipboard-button';
       btn.type = 'button';
-      btn.setAttribute('aria-label', 'Copy source');
+      btn.setAttribute('aria-label', util.pick('Copy source', '复制源码'));
       btn.innerHTML = copySVG;
       btn.addEventListener('click', function (ev) {
         ev.preventDefault();
         ev.stopPropagation();
-        var c = this.parentElement.querySelector('code');
-        var src = c ? codeBlockText(c) : '';
+        var c = this.parentElement ? this.parentElement.querySelector('code') : null;
         var b = this;
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(src).then(function () {
-            b.innerHTML = checkSVG;
-            b.setAttribute('aria-label', 'Copied');
-            setTimeout(function () {
-              b.innerHTML = copySVG;
-              b.setAttribute('aria-label', 'Copy source');
-            }, 2000);
-          }, function () {});
-        }
+        var src = c ? codeBlockText(c) : '';
+        copyText(src, function () {
+          b.innerHTML = checkSVG;
+          b.setAttribute('aria-label', util.pick('Copied', '已复制'));
+          setTimeout(function () {
+            b.innerHTML = copySVG;
+            b.setAttribute('aria-label', util.pick('Copy source', '复制源码'));
+          }, 2000);
+        }, function () {
+          showToast(util.pick('Copy failed — select the text and copy manually.', '复制失败，请手动选择文本复制。'));
+        });
       });
       pre.prepend(btn);
     }
@@ -357,7 +601,10 @@
     var fs = container.querySelector('.canvas-fullscreen-toggle');
     if (fs) fs.addEventListener('click', function () {
       if (document.fullscreenElement) {
-        document.exitFullscreen();
+        try {
+          var leaving = document.exitFullscreen();
+          if (leaving && typeof leaving.catch === 'function') leaving.catch(function () {});
+        } catch (err) {}
       } else if (container.requestFullscreen) {
         container.requestFullscreen().then(function () {
           setTimeout(fit, 50);
@@ -367,11 +614,46 @@
     container.addEventListener('fullscreenchange', function () {
       setTimeout(fit, 50);
     });
+    // Keyboard pan/zoom when the container itself has focus. Inner links,
+    // buttons and scrollable node contents keep their native key handling.
+    container.addEventListener('keydown', function (e) {
+      if (e.target !== container) return;
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      var cw = container.clientWidth || 800;
+      var ch = container.clientHeight || 500;
+      switch (e.key) {
+        case '+':
+        case '=':
+          zoomAt(cw / 2, ch / 2, 1.2);
+          break;
+        case '-':
+        case '_':
+          zoomAt(cw / 2, ch / 2, 1 / 1.2);
+          break;
+        case '0':
+          fit();
+          break;
+        case 'ArrowLeft':
+          st.tx += 40; apply(); break;
+        case 'ArrowRight':
+          st.tx -= 40; apply(); break;
+        case 'ArrowUp':
+          st.ty += 40; apply(); break;
+        case 'ArrowDown':
+          st.ty -= 40; apply(); break;
+        default:
+          return;
+      }
+      e.preventDefault();
+    });
   }
 
   function setupCanvas() {
     var containers = document.querySelectorAll('.canvas-container');
     for (var i = 0; i < containers.length; i++) setupCanvasContainer(containers[i]);
+    // afterNav() calls setupCanvas() after every page swap, so this is also
+    // where a URL-selected top-level Base view is restored.
+    restoreBasesViewFromURL();
   }
 
   // ------------------------------------------------------------ tables
@@ -393,13 +675,29 @@
     }
   }
 
+  // The mobile sticky bar overlays the top of the viewport; keep
+  // scroll-padding-top in sync with its measured height so heading anchors
+  // land below it instead of underneath.
+  function syncTopbarHeight() {
+    var bar = document.querySelector('.sidebar.left');
+    if (!bar || !isMobileLayout()) {
+      document.documentElement.style.removeProperty('--qg-topbar-h');
+      return;
+    }
+    var h = bar.getBoundingClientRect().height;
+    if (h > 0) document.documentElement.style.setProperty('--qg-topbar-h', h + 'px');
+  }
+
   QG.ui = {
     init: init,
     markActiveTree: markActiveTree,
     setupExplorer: setupExplorer,
+    syncExplorerAria: syncExplorerAria,
+    syncFolderAria: syncFolderAria,
     setupTocScrollSpy: setupTocScrollSpy,
     setupClipboard: setupClipboard,
     setupCanvas: setupCanvas,
-    wrapTables: wrapTables
+    wrapTables: wrapTables,
+    syncTopbarHeight: syncTopbarHeight
   };
 })();

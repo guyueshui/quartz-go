@@ -217,7 +217,7 @@ func cmdDoctor(args []string) error {
 	if err != nil {
 		return err
 	}
-	reportDoctor(s.Stats)
+	reportDoctor(site.Audit(s))
 	if jsonReport != "" {
 		return writeReport(jsonReport, s)
 	}
@@ -225,15 +225,21 @@ func cmdDoctor(args []string) error {
 }
 
 // reportDoctor prints the human-readable doctor report.
-func reportDoctor(st *site.Stats) {
-	fmt.Printf("doctor: %d notes, %d published, %d links\n", st.Notes, st.Published, st.Links)
-	if st.Broken == 0 && st.Ambiguous == 0 && st.Unpublished == 0 && len(st.Warnings) == 0 {
+func reportDoctor(rep *site.DoctorReport) {
+	if rep == nil {
+		return
+	}
+	fmt.Printf("doctor: %d notes, %d published, %d links\n", rep.Notes, rep.Published, rep.Links)
+	if rep.Broken == 0 && rep.Ambiguous == 0 && rep.Unpublished == 0 &&
+		len(rep.BrokenImages) == 0 && len(rep.BrokenHeadingAnchors) == 0 && len(rep.Warnings) == 0 {
 		fmt.Println("no problems found")
 	}
-	dumpIssueList("broken links", st.BrokenLinks, 100)
-	dumpIssueList("ambiguous links", st.AmbiguousLinks, 50)
-	dumpIssueList("links to unpublished pages", st.UnpublishedLinks, 50)
-	dumpWarnings(st.Warnings, 50)
+	dumpIssueList("broken links", rep.BrokenLinks, 100)
+	dumpIssueList("ambiguous links", rep.AmbiguousLinks, 50)
+	dumpIssueList("links to unpublished pages", rep.UnpublishedLinks, 50)
+	dumpIssueList("broken images", rep.BrokenImages, 100)
+	dumpIssueList("broken heading anchors", rep.BrokenHeadingAnchors, 50)
+	dumpWarnings(rep.Warnings, 50)
 }
 
 func dumpIssueList(name string, issues []site.LinkIssue, limit int) {
@@ -296,7 +302,8 @@ func roundMS(d time.Duration) string {
 func writeReport(path string, s *site.Site) error {
 	st := s.Stats
 	rep := map[string]any{
-		"stats": st,
+		"stats":  st,
+		"doctor": site.Audit(s),
 		"timings": map[string]int64{
 			"totalMs":   st.TotalDuration.Milliseconds(),
 			"scanMs":    st.ScanDuration.Milliseconds(),

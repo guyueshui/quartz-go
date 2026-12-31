@@ -5,6 +5,7 @@ package site
 import (
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/yychi/quartz-go/internal/ofm"
 )
@@ -106,7 +107,7 @@ func (c *baseCtx) columnValue(key string) any {
 // the view's sort keys (stable), and applies the view limit.
 func (s *Site) baseRows(rows []*ofm.Doc, bd *baseDef, view baseView) []*ofm.Doc {
 	ctxFor := func(d *ofm.Doc) *baseCtx {
-		return &baseCtx{s: s, ep: nil, formulas: bd.Formulas, doc: d}
+		return &baseCtx{s: s, formulas: bd.Formulas, doc: d}
 	}
 	var out []*ofm.Doc
 	for _, d := range rows {
@@ -143,4 +144,39 @@ func baseRowLess(a, b *baseCtx, keys []baseSort) bool {
 		return c < 0
 	}
 	return false
+}
+
+// baseSortCompare orders two column values: nil first, numbers numerically,
+// times chronologically, everything else case-insensitively as text.
+func baseSortCompare(a, b any) int {
+	if a == nil && b == nil {
+		return 0
+	}
+	if a == nil {
+		return -1
+	}
+	if b == nil {
+		return 1
+	}
+	if fa, okA := baseToFloat(a); okA {
+		if fb, okB := baseToFloat(b); okB {
+			return cmpFloat(fa, fb)
+		}
+	}
+	if ta, okA := a.(time.Time); okA {
+		if tb, okB := b.(time.Time); okB {
+			return cmpFloat(float64(ta.UnixNano()), float64(tb.UnixNano()))
+		}
+	}
+	return strings.Compare(strings.ToLower(baseToString(a)), strings.ToLower(baseToString(b)))
+}
+
+func cmpFloat(a, b float64) int {
+	if a < b {
+		return -1
+	}
+	if a > b {
+		return 1
+	}
+	return 0
 }

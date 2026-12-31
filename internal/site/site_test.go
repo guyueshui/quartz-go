@@ -86,7 +86,7 @@ func TestBuildFixture(t *testing.T) {
 		`width="120"`,
 		`<blockquote class="transclude" data-url="../notes/b#section"`,
 		`Hello section text.`,
-		`id="section"`,
+		`id="transclude-1~section"`,
 		`<div class="backlinks">`,
 		`href="../notes/c"`,
 		`href="../folder/"`,

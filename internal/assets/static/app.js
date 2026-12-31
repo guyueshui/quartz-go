@@ -27,6 +27,7 @@
     QG.ui.setupClipboard();
     QG.ui.setupCanvas();
     QG.ui.wrapTables(document);
+    QG.ui.syncTopbarHeight();
   }
 
   function init() {

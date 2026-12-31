@@ -21,7 +21,7 @@ import (
 // other formulas; depth guards against cycles.
 type baseCtx struct {
 	s        *Site
-	ep       *ExtraPage
+	pageSlug string // slug of the page links should be relative to
 	formulas map[string]string
 	doc      *ofm.Doc
 	depth    int
@@ -651,37 +651,4 @@ func baseCmpOrder(a, b any, op string) bool {
 		}
 	}
 	return false
-}
-
-func baseSortCompare(a, b any) int {
-	if a == nil && b == nil {
-		return 0
-	}
-	if a == nil {
-		return -1
-	}
-	if b == nil {
-		return 1
-	}
-	if fa, okA := baseToFloat(a); okA {
-		if fb, okB := baseToFloat(b); okB {
-			return cmpFloat(fa, fb)
-		}
-	}
-	if ta, okA := a.(time.Time); okA {
-		if tb, okB := b.(time.Time); okB {
-			return cmpFloat(float64(ta.UnixNano()), float64(tb.UnixNano()))
-		}
-	}
-	return strings.Compare(strings.ToLower(baseToString(a)), strings.ToLower(baseToString(b)))
-}
-
-func cmpFloat(a, b float64) int {
-	if a < b {
-		return -1
-	}
-	if a > b {
-		return 1
-	}
-	return 0
 }

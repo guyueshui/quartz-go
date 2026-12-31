@@ -139,7 +139,7 @@ func TestCalloutMarkup(t *testing.T) {
 		{
 			name: "folded custom title",
 			body: "> [!warning]- Careful now\n> body\n",
-			want: `<div class="callout warning is-collapsible is-collapsed" data-callout="warning" data-callout-fold="-"><div class="callout-title"><div class="callout-icon"></div><div class="callout-title-inner">Careful now</div><div class="fold-callout-icon"></div></div><div class="callout-content">` + "\n<p>body</p>\n</div>\n</div>\n",
+			want: `<div class="callout warning is-collapsible is-collapsed" data-callout="warning" data-callout-fold="-"><div class="callout-title"><div class="callout-icon"></div><div class="callout-title-inner">Careful now</div><button type="button" class="fold-callout-icon" aria-expanded="false" aria-label="Toggle callout"></button></div><div class="callout-content">` + "\n<p>body</p>\n</div>\n</div>\n",
 		},
 		{
 			name: "alias summary",
@@ -154,7 +154,7 @@ func TestCalloutMarkup(t *testing.T) {
 		{
 			name: "expanded fold",
 			body: "> [!tip]+ Tip title\n> tip body\n",
-			want: `<div class="callout tip is-collapsible" data-callout="tip" data-callout-fold="+"><div class="callout-title"><div class="callout-icon"></div><div class="callout-title-inner">Tip title</div><div class="fold-callout-icon"></div></div><div class="callout-content">` + "\n<p>tip body</p>\n</div>\n</div>\n",
+			want: `<div class="callout tip is-collapsible" data-callout="tip" data-callout-fold="+"><div class="callout-title"><div class="callout-icon"></div><div class="callout-title-inner">Tip title</div><button type="button" class="fold-callout-icon" aria-expanded="true" aria-label="Toggle callout"></button></div><div class="callout-content">` + "\n<p>tip body</p>\n</div>\n</div>\n",
 		},
 		{
 			name: "multi-paragraph body",
@@ -306,7 +306,7 @@ func TestRenderEmbeds(t *testing.T) {
 			body:  "![[target#Section A]]\n",
 			setup: expand("/notes/target#section-a", "heading", "section-a"),
 			contains: []string{
-				`<h2 id="section-a">Section A`,
+				`<h2 id="transclude-1~section-a">Section A`,
 				`<p>aaa</p>`,
 			},
 			absent: []string{`markdown-embed-title`, `Section B`},
@@ -316,7 +316,7 @@ func TestRenderEmbeds(t *testing.T) {
 			body:  "![[target#^blk]]\n",
 			setup: expand("/notes/target#^blk", "block", "blk"),
 			contains: []string{
-				`<p id="^blk">End block</p>`,
+				`<p id="transclude-1~^blk">End block</p>`,
 			},
 			absent: []string{`markdown-embed-title`, `Intro para.`},
 		},

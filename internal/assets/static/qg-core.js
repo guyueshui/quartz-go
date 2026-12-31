@@ -34,6 +34,21 @@
     return document.body.dataset.spa === 'true';
   }
 
+  // The document language drives the few strings the JS layer renders
+  // itself. Templates/localised Go copy remain the primary source; these are
+  // only the fallbacks for UI constructed dynamically after page load.
+  function lang() {
+    return (document.documentElement.lang || 'en').toLowerCase();
+  }
+
+  function isZh() {
+    return lang().indexOf('zh') === 0;
+  }
+
+  function pick(en, zh) {
+    return isZh() ? zh : en;
+  }
+
   function cssVar(name, fallback) {
     var v = getComputedStyle(document.documentElement).getPropertyValue(name);
     v = (v || '').trim();
@@ -108,6 +123,91 @@
     }
   }
 
+  // Preview fragments get every id prefixed (see prefixIDs). Hash-only links
+  // copied from the source page still point at the unprefixed ids, so rewrite
+  // them to the locally prefixed targets. Links whose target is not part of
+  // the fragment are left untouched.
+  function prefixAnchors(container, prefix) {
+    var ids = Object.create(null);
+    var withIds = container.querySelectorAll('[id]');
+    for (var i = 0; i < withIds.length; i++) ids[withIds[i].id] = true;
+    var anchors = container.querySelectorAll('a[href^="#"]');
+    for (var j = 0; j < anchors.length; j++) {
+      var href = anchors[j].getAttribute('href');
+      if (!href || href === '#') continue;
+      var raw = href.slice(1);
+      var decoded = raw;
+      try { decoded = decodeURIComponent(raw); } catch (e) {}
+      var prefixed = prefix + decoded;
+      if (ids[prefixed]) anchors[j].setAttribute('href', '#' + prefixed);
+      else if (ids[decoded]) anchors[j].setAttribute('href', '#' + decoded);
+    }
+  }
+
+  // Finds the nearest scroll container of `el` without ever touching the page
+  // scroller behind a fixed popover / search overlay.
+  function scrollParent(el) {
+    var p = el && el.parentElement;
+    while (p && p !== document.body && p !== document.documentElement) {
+      var cs = getComputedStyle(p);
+      var oy = cs.overflowY || cs.overflow || '';
+      if (/(auto|scroll)/.test(oy)) return p;
+      p = p.parentElement;
+    }
+    return null;
+  }
+
+  // Scroll a target inside a preview into view, flash it, and optionally move
+  // keyboard focus onto it (tabindex=-1) so Tab resumes after the target.
+  function scrollPreviewTarget(target, focus) {
+    if (!target) return;
+    var scroller = scrollParent(target);
+    if (scroller) {
+      var r = target.getBoundingClientRect();
+      var sr = scroller.getBoundingClientRect();
+      var top = scroller.scrollTop + (r.top - sr.top) - Math.max(8, (scroller.clientHeight - r.height) / 2);
+      scroller.scrollTop = Math.max(0, top);
+    }
+    if (focus) {
+      if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
+      try { target.focus({ preventScroll: true }); } catch (e) {
+        try { target.focus(); } catch (e2) {}
+      }
+    }
+    target.classList.remove('qg-anchor-target');
+    // Force a reflow so rapid back-and-forth footnote clicks restart the flash.
+    void target.offsetWidth;
+    target.classList.add('qg-anchor-target');
+    if (target.__qgFlashTimer) clearTimeout(target.__qgFlashTimer);
+    target.__qgFlashTimer = setTimeout(function () {
+      target.classList.remove('qg-anchor-target');
+      target.__qgFlashTimer = null;
+    }, 1600);
+  }
+
+  // Handles clicks on hash-only links inside a preview fragment. Stops the
+  // click from bubbling into the SPA/search close handlers and jumps within
+  // the preview instead of the host document.
+  function handlePreviewAnchorClick(e, root) {
+    var t = e.target;
+    var a = t && t.closest ? t.closest('a[href^="#"]') : null;
+    if (!a || !root || !root.contains(a)) return false;
+    var href = a.getAttribute('href') || '';
+    if (!href || href === '#') return false;
+    var id = href.slice(1);
+    try { id = decodeURIComponent(id); } catch (err) {}
+    var ids = root.querySelectorAll('[id]');
+    var target = null;
+    for (var i = 0; i < ids.length; i++) {
+      if (ids[i].id === id) { target = ids[i]; break; }
+    }
+    if (!target) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    scrollPreviewTarget(target, true);
+    return true;
+  }
+
   // Shared cache of rendered `.popover-hint` fragments, keyed by path+query.
   // Hover previews and search previews request the same pages, so they share
   // one network request (and one parsed fragment) per URL.
@@ -141,12 +241,18 @@
     baseStatic: baseStatic,
     baseRoot: baseRoot,
     isSPA: isSPA,
+    lang: lang,
+    isZh: isZh,
+    pick: pick,
     cssVar: cssVar,
     storageGet: storageGet,
     storageSet: storageSet,
     loadScript: loadScript,
     loadStyle: loadStyle,
     prefixIDs: prefixIDs,
+    prefixAnchors: prefixAnchors,
+    scrollPreviewTarget: scrollPreviewTarget,
+    handlePreviewAnchorClick: handlePreviewAnchorClick,
     rebaseURLs: rebaseURLs,
     fetchHints: fetchHints
   };

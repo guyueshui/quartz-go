@@ -305,7 +305,7 @@ func TestBaseParsingAndViewSelection(t *testing.T) {
 	if len(bd.Views) != 1 {
 		t.Fatalf("default views = %d, want 1", len(bd.Views))
 	}
-	if v := bd.Views[0]; v.Type != "table" || v.Name != "Table" || len(v.Order) != 1 || v.Order[0] != "file.name" {
+	if v := bd.Views[0]; v.Type != "table" || v.Name != "Table" || !v.NameImplicit || len(v.Order) != 1 || v.Order[0] != "file.name" {
 		t.Errorf("default view = %+v", v)
 	}
 	if bd.Formulas == nil || bd.Properties == nil {
@@ -371,7 +371,7 @@ views:
 		t.Errorf("main limit = %d", main.Limit)
 	}
 	fallback := bd.Views[1]
-	if fallback.Type != "table" || fallback.Name != "table" {
+	if fallback.Type != "table" || fallback.Name != "table" || !fallback.NameImplicit {
 		t.Errorf("fallback view = %+v", fallback)
 	}
 
@@ -586,7 +586,7 @@ views:
 		}
 	}
 
-	ctx := &baseCtx{s: s, ep: ep, formulas: bd.Formulas, doc: alpha}
+	ctx := &baseCtx{s: s, pageSlug: ep.Slug, formulas: bd.Formulas, doc: alpha}
 	cellCases := []struct{ key, want string }{
 		{"file.name", `<a class="internal internal-link" href="./notes/alpha">Alpha</a>`},
 		{"file.link", `<a class="internal internal-link" href="./notes/alpha">Alpha</a>`},
@@ -598,7 +598,7 @@ views:
 		{"missing", ""},
 	}
 	for _, tc := range cellCases {
-		if got := s.baseCell(tc.key, alpha, ctx); got != tc.want {
+		if got := s.baseCell(tc.key, ctx); got != tc.want {
 			t.Errorf("baseCell(%q) = %q, want %q", tc.key, got, tc.want)
 		}
 	}

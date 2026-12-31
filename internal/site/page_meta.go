@@ -139,7 +139,7 @@ func (s *Site) breadcrumbs(pageSlug, currentTitle string, doc *ofm.Doc) []CrumbV
 	if pageSlug == "index" || pageSlug == "404" {
 		return nil
 	}
-	crumbs := []CrumbView{{Name: "Home", Href: slug.PageHref(pageSlug, "index")}}
+	crumbs := []CrumbView{{Name: s.ui().Home, Href: slug.PageHref(pageSlug, "index")}}
 	if strings.HasPrefix(pageSlug, "tags/") {
 		crumbs = append(crumbs, CrumbView{Name: currentTitle, Last: true})
 		return crumbs
@@ -192,20 +192,19 @@ func (s *Site) contentMeta(doc *ofm.Doc) (iso, display string, minutes int, ok b
 	}
 	minutes = readingMinutes(text)
 	if t, found := s.noteDate(doc); found {
-		iso, display = noteDateStrings(t)
+		iso, display = s.noteDateStrings(t)
 	}
 	return iso, display, minutes, true
 }
 
 const (
-	dateISOFormat     = "2006-01-02T15:04:05.000Z"
-	dateDisplayFormat = "Jan 02, 2006"
+	dateISOFormat = "2006-01-02T15:04:05.000Z"
 )
 
 // noteDateStrings formats a note date as the machine-readable datetime
-// attribute and the human-readable listing label.
-func noteDateStrings(t time.Time) (iso, display string) {
-	return t.UTC().Format(dateISOFormat), t.Format(dateDisplayFormat)
+// attribute and the human-readable listing label in the site language.
+func (s *Site) noteDateStrings(t time.Time) (iso, display string) {
+	return t.UTC().Format(dateISOFormat), t.Format(s.ui().DateLayout())
 }
 
 // noteDate returns the date shown for a note, mirroring Quartz's "modified"

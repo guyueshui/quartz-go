@@ -58,6 +58,18 @@
   cursor: pointer;
   --callout-icon: var(--callout-icon-fold);
   transition: transform 0.15s ease;
+  /* The fold icon is a <button>; strip the native chrome so only the masked
+     icon shows, while keeping keyboard focusability and the focus ring. */
+  border: 0;
+  -webkit-appearance: none;
+  appearance: none;
+  font: inherit;
+  color: inherit;
+}
+.callout-title .fold-callout-icon:focus-visible {
+  outline: 2px solid var(--secondary);
+  outline-offset: 2px;
+  opacity: 1;
 }
 .callout-title > .callout-title-inner,
 .callout-title > .callout-title-inner > p { color: var(--color); margin: 0; }

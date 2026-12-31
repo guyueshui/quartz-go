@@ -15,6 +15,7 @@
   --headerFont: #{$headerFont};
   --bodyFont: #{$bodyFont};
   --codeFont: #{$codeFont};
+  --tagFont: #{if($tagFont, $tagFont, $codeFont)};
 
   --background-primary: var(--light);
   --background-secondary: var(--lightgray);

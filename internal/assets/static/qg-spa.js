@@ -35,6 +35,33 @@
     }
   }
 
+  // The favicon link carries a page-depth-relative href. After an SPA swap the
+  // document URL changes but the <head> is not replaced, so the old href would
+  // resolve against the new depth (e.g. /notes/static/favicon.svg). Copy the
+  // incoming page's link so the browser keeps requesting the real icon.
+  function syncIcon(parsed, targetURL) {
+    var incoming = parsed.querySelector('head link[rel~="icon"]');
+    var current = document.head.querySelector('link[rel~="icon"]');
+    if (!incoming || !current) return;
+    var href = incoming.getAttribute('href');
+    if (href === null) return;
+    // Resolve against the incoming document's URL so the icon href stays
+    // valid no matter how the document URL later changes (pushState / back).
+    try { href = new URL(href, targetURL || window.location.href).href; } catch (e) {}
+    if (current.getAttribute('href') !== href) current.setAttribute('href', href);
+  }
+
+  // Anchor the initial icon href to an absolute URL: back/forward to a deep
+  // path (e.g. a 404 fallback) must not re-resolve the old relative href
+  // against the new depth.
+  function anchorIcon() {
+    var icon = document.head.querySelector('link[rel~="icon"]');
+    if (!icon) return;
+    var href = icon.getAttribute('href');
+    if (!href) return;
+    try { icon.setAttribute('href', new URL(href, document.baseURI).href); } catch (e) {}
+  }
+
   function scrollToHash(hash) {
     if (!hash || hash === '#') { window.scrollTo(0, 0); return; }
     var id = hash.replace(/^#/, '');
@@ -66,14 +93,25 @@
 
         QG.preview.hide();
         QG.search.close();
+        // The mobile Explorer overlay is page-scoped; never carry its scroll
+        // lock onto the next page.
+        document.body.classList.remove('explorer-open');
+        // The global graph modal is page-scoped too: stop its views, lift the
+        // page-level inert/scroll lock and drop focus before its DOM goes away.
+        if (QG.graph && QG.graph.stopAll) QG.graph.stopAll();
+        var active = document.activeElement;
+        if (active && active.closest && active.closest('.global-graph-outer') &&
+            typeof active.blur === 'function') active.blur();
         // The global graph overlay is reparented to <body>; remove leftovers.
         var stray = document.querySelectorAll('body > .global-graph-outer');
         for (var so = 0; so < stray.length; so++) stray[so].remove();
-        QG.graph.stopAll();
+        if (curRoot) curRoot.removeAttribute('inert');
+        document.documentElement.classList.remove('global-graph-open');
 
         curRoot.replaceWith(document.importNode(newRoot, true));
         document.title = parsed.title;
         syncBase(parsed);
+        syncIcon(parsed, url.href);
         ['slug', 'static', 'root', 'spa', 'graph', 'search'].forEach(function (key) {
           if (parsed.body.dataset[key] !== undefined) document.body.dataset[key] = parsed.body.dataset[key];
         });
@@ -139,6 +177,7 @@
   }
 
   function init(hook) {
+    anchorIcon();
     afterNav = hook;
     window.__qgNavigate = navigate;
     document.addEventListener('click', onClick);

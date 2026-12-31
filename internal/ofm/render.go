@@ -17,6 +17,50 @@ type nodeRenderer struct {
 	// (an embedded Obsidian Base) to HTML. The site package installs it while
 	// rendering pages; nil keeps the normal code block output.
 	baseHook func(source string) string
+
+	// Page-scoped render session. Nil for a standalone render call; non-nil
+	// when several top-level calls share one page namespace (Canvas nodes).
+	sess *RenderSession
+
+	// Transclusion state for one top-level render call (guarded by renderMu).
+	// transcludeSeq names each expanded embed so two copies of the same note
+	// get different id prefixes; sawTransclusion enables document-level id
+	// de-duplication; hostSource is the outermost note source used to avoid
+	// prefixes that would shadow ids already present in the host.
+	transcludeSeq   int
+	sawTransclusion bool
+	hostSource      []byte
+
+	// pageSlug is the slug of the page whose HTML is being produced. Internal
+	// links resolved for another note (transclusions, Canvas file nodes) are
+	// re-expressed relative to this page. Empty means "no page context": the
+	// node's own resolved href is emitted as-is.
+	pageSlug string
+
+	// htmlImage is goldmark's HTML renderer for ast.Image, captured at engine
+	// construction; it is used so image markup stays byte-identical.
+	htmlImage renderer.NodeRendererFunc
+}
+
+func (r *nodeRenderer) beginRender(source []byte, pageSlug string) {
+	if r.sess != nil {
+		r.transcludeSeq = r.sess.seq
+	} else {
+		r.transcludeSeq = 0
+	}
+	r.sawTransclusion = false
+	r.hostSource = source
+	r.pageSlug = pageSlug
+}
+
+func (r *nodeRenderer) endRender() {
+	if r.sess != nil {
+		r.sess.seq = r.transcludeSeq
+	}
+	r.transcludeSeq = 0
+	r.sawTransclusion = false
+	r.hostSource = nil
+	r.pageSlug = ""
 }
 
 func (r *nodeRenderer) RegisterFuncs(reg renderer.NodeRendererFuncRegisterer) {
@@ -29,6 +73,7 @@ func (r *nodeRenderer) RegisterFuncs(reg renderer.NodeRendererFuncRegisterer) {
 	reg.Register(ast.KindFencedCodeBlock, r.renderFencedCodeBlock)
 	reg.Register(ast.KindLink, r.renderLink)
 	reg.Register(ast.KindAutoLink, r.renderAutoLink)
+	reg.Register(ast.KindImage, r.renderImage)
 	reg.Register(ast.KindHeading, r.renderHeading)
 }
 
@@ -136,7 +181,7 @@ func (r *nodeRenderer) renderLink(w util.BufWriter, src []byte, node ast.Node, e
 	}
 	if entering {
 		w.WriteString(`<a href="`)
-		writeHref(w, util.URLEscape(n.Destination, true))
+		writeHref(w, util.URLEscape([]byte(r.href(n, string(n.Destination))), true))
 		w.WriteByte('"')
 		if n.Title != nil {
 			w.WriteString(` title="`)
@@ -207,7 +252,7 @@ func (r *nodeRenderer) renderWikiLink(w util.BufWriter, src []byte, node ast.Nod
 	if n.Embed {
 		return r.renderEmbed(w, n)
 	}
-	if writeUnavailableWikiLink(w, n, true) {
+	if r.writeUnavailableWikiLink(w, n, true) {
 		return ast.WalkSkipChildren, nil
 	}
 	classes := []string{"internal", "internal-link"}
@@ -218,7 +263,7 @@ func (r *nodeRenderer) renderWikiLink(w util.BufWriter, src []byte, node ast.Nod
 		classes = append(classes, "alias")
 	}
 	fmt.Fprintf(w, `<a class="%s" href="%s">%s</a>`,
-		strings.Join(classes, " "), stdhtml.EscapeString(n.Href), stdhtml.EscapeString(wikiDisplay(n)))
+		strings.Join(classes, " "), stdhtml.EscapeString(r.href(n, n.Href)), stdhtml.EscapeString(wikiDisplay(n)))
 	return ast.WalkSkipChildren, nil
 }
 
@@ -226,22 +271,42 @@ func (r *nodeRenderer) renderWikiLink(w util.BufWriter, src []byte, node ast.Nod
 // or unpublished target and reports whether n was such a placeholder. Links
 // carry a tooltip explaining the failure; embeds only carry it for broken
 // targets, which preserves the existing embed markup.
-func writeUnavailableWikiLink(w util.BufWriter, n *WikiLink, withTitle bool) bool {
+func (r *nodeRenderer) writeUnavailableWikiLink(w util.BufWriter, n *WikiLink, withTitle bool) bool {
 	display := stdhtml.EscapeString(wikiDisplay(n))
+	zh := r.zh()
 	switch {
 	case n.Broken:
-		fmt.Fprintf(w, `<span class="internal internal-link broken" title="Link not found: %s">%s</span>`,
-			stdhtml.EscapeString(n.Raw), display)
+		title := "Link not found: " + n.Raw
+		if zh {
+			title = "未找到链接: " + n.Raw
+		}
+		fmt.Fprintf(w, `<span class="internal internal-link broken" title="%s">%s</span>`,
+			stdhtml.EscapeString(title), display)
 		return true
 	case n.Unpublished:
 		if withTitle {
-			fmt.Fprintf(w, `<span class="internal internal-link unpublished" title="Page is not published">%s</span>`, display)
+			title := "Page is not published"
+			if zh {
+				title = "页面未发布"
+			}
+			fmt.Fprintf(w, `<span class="internal internal-link unpublished" title="%s">%s</span>`,
+				stdhtml.EscapeString(title), display)
 		} else {
 			fmt.Fprintf(w, `<span class="internal internal-link unpublished">%s</span>`, display)
 		}
 		return true
 	}
 	return false
+}
+
+// zh reports whether the configured site language selects the Chinese labels:
+// any language tag starting with "zh" (zh, zh-CN, zh-TW, ...); every other
+// value, including the empty string, keeps the English labels. The rule
+// mirrors internal/site.isChineseLang so html lang, Go copy and the client
+// util.pick() agree.
+func (r *nodeRenderer) zh() bool {
+	lang := strings.ToLower(strings.TrimSpace(r.engine.opts.Lang))
+	return strings.HasPrefix(lang, "zh")
 }
 
 // wikiDisplay is the visible label of a wikilink: explicit alias, then target,
@@ -263,7 +328,7 @@ func (r *nodeRenderer) renderTag(w util.BufWriter, src []byte, node ast.Node, en
 	n := node.(*Tag)
 	if n.Href != "" {
 		fmt.Fprintf(w, `<a class="internal internal-link tag-link" href="%s">%s</a>`,
-			stdhtml.EscapeString(n.Href), stdhtml.EscapeString(n.Name))
+			stdhtml.EscapeString(r.href(n, n.Href)), stdhtml.EscapeString(n.Name))
 	} else {
 		fmt.Fprintf(w, `<span class="internal internal-link tag-link">%s</span>`, stdhtml.EscapeString(n.Name))
 	}

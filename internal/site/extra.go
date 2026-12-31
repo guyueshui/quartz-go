@@ -78,7 +78,11 @@ func (s *Site) chooseExtra(source *ofm.Doc, list []*ExtraPage) *ExtraPage {
 	if len(list) == 1 {
 		return list[0]
 	}
-	return pickShallowest(list, func(ep *ExtraPage) string { return ep.RelPath })
+	candidates := list
+	if source != nil {
+		candidates = preferSameDir(source.RelPath, list, func(ep *ExtraPage) string { return ep.RelPath })
+	}
+	return pickShallowest(candidates, func(ep *ExtraPage) string { return ep.RelPath })
 }
 
 // findExtraTarget resolves a wikilink destination to a canvas/base page.

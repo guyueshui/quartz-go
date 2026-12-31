@@ -3,6 +3,8 @@
 > 版本：v1.0（决策已确认）｜日期：2026-12-26
 > 目标 vault：`/home/yychi/Documents/learn2live`
 > 参考实现：Quartz v4（主要参考）；Quartz v5 仅作功能参考，明确不追随其插件化拆分架构
+>
+> **实现进度说明（2026-12-30 按代码核对）**：本文件是需求与决策记录，需求条目、优先级与已确认决策保持原样；各需求的落地状态集中见文末「12. 当前实现状态对照」。里程碑表已补「状态」列。
 
 ---
 
@@ -312,14 +314,14 @@ Quartz v4 把 Obsidian vault 转成静态站的体验很好，但在当前 vault
 
 ## 7. 里程碑（草案）
 
-| 里程碑 | 内容 |
-|---|---|
-| M0 | 需求冻结 + 技术选型确认（本轮） |
-| M1 | 项目骨架；P0 Markdown/OFM 解析；链接解析；静态输出；基础页面模板；CLI `build`；黄金样本回归 |
-| M2 | 反链/出链；全局图；搜索；布局与主题完善；标签页/目录页 |
-| M3 | 增量构建 + watch/serve；性能达标与实测报告；`doctor`；发布过滤完整化 |
-| M4 | Canvas / Kanban / 属性区 / SEO（RSS、sitemap）；P1 项 |
-| M5 | Bases 子集、Excalidraw、模板覆盖等 P2（按需） |
+| 里程碑 | 内容 | 当前状态（按代码核对） |
+|---|---|---|
+| M0 | 需求冻结 + 技术选型确认（本轮） | 完成（本文档与 TECH-STACK 的决策记录） |
+| M1 | 项目骨架；P0 Markdown/OFM 解析；链接解析；静态输出；基础页面模板；CLI `build`；黄金样本回归 | 已完成骨架、OFM 解析、链接解析、静态输出、基础模板与 `build`；黄金样本对比未见测试实现（有单测与端到端 fixture） |
+| M2 | 反链/出链；全局图；搜索；布局与主题完善；标签页/目录页 | 反链、全局/局部图、站内搜索、标签页/目录页、SPA、悬停预览已完成；「出链」列表未实现 |
+| M3 | 增量构建 + watch/serve；性能达标与实测报告；`doctor`；发布过滤完整化 | watch/serve（全量重建，无 SSE）、`doctor`（含坏图/坏标题锚点）、发布过滤、`--profile` 已完成；增量缓存、依赖失效、`--concurrency`、基准测试与实测报告未实现 |
+| M4 | Canvas / Kanban / 属性区 / SEO（RSS、sitemap）；P1 项 | Canvas（含 link/file/group、subpath、键盘可达）、属性区、嵌入 id 隔离、高亮已完成；Kanban、行内脚注、Obsidian URI、SEO（RSS/sitemap/canonical/OG）、permalink/别名重定向页未实现 |
+| M5 | Bases 子集、Excalidraw、模板覆盖等 P2（按需） | Bases 子集已完成（table/cards/list、filters、formulas、sort、limit、多视图 tab + `?view=N`、`![[File.base#View]]`）；Excalidraw、模板覆盖未实现 |
 
 ---
 
@@ -377,3 +379,47 @@ publish:
       equals: true
       action: include
 ```
+
+
+---
+
+## 12. 当前实现状态对照（2026-12-30 按代码核对）
+
+> 需求编号沿用上文；「已实现」指代码里有对应行为，「缺失/差异」列出仍未做或与需求原文不同的部分。未在表中列出的条目保持原文，作为后续需求。
+
+### 12.1 已实现（与需求一致或超出）
+
+| 需求 | 实现要点 |
+|---|---|
+| IN-01/IN-02/IN-04/IN-05/IN-07 | 递归扫描并按 kind 分类 `.md/.canvas/.base` 与附件；默认忽略 `.git/.obsidian/.trash/node_modules/.quartz-go-cache/.DS_Store/__pycache__`；路径 NFC + 小写归一；符号链接跳过；附件只拷贝被引用项（来自笔记链接、图片、Canvas 节点）。 |
+| IN-03 | 读取 `.obsidian/app.json` 的 `strictLineBreaks`；`useMarkdownLinks`/`attachmentFolderPath`/`newLinkFormat` 也解析进结构体，但渲染中只消费 `strictLineBreaks`。 |
+| CFG-01/CFG-03/CFG-04 | `site/vault/out/ignore/publish/markdown/features/graph/explorer/footer/dev` 配置；YAML 未知字段报错；枚举与年份做校验；无持久缓存故无「缓存失效 key」。 |
+| MD-01..MD-12、MD-15、MD-16、MD-20 | frontmatter、段落换行（`strictLineBreaks`）、标题锚点去重、强调/删除线/行内代码、`==高亮==`（内容按纯文本，不解析内嵌格式）、注释（行内/跨行）、任务列表（`[ ]`/`[x]` 渲染为 disabled 复选框，未知状态按文本）、GFM 表格（含单元格内 wikilink）、引用/callout（类型、折叠、嵌套、自定义标题）、代码块与 chroma 高亮、普通链接/图片重写、Mermaid（客户端渲染，失败回退源码）、原始 HTML（`allow`/`escape`）、标签（`#tag`、嵌套、frontmatter 合并）。 |
+| LINK-01、LINK-02、LINK-04、LINK-05、LINK-06、LINK-07、LINK-08 | wikilink 全部变体与相对路径；按路径/后缀/文件名/别名查找，同目录优先→浅层→短路径→字典序；broken/ambiguous/unpublished 分类与不可点击占位；note 全文/`#Heading`/`#^block` 嵌入与 maxDepth=5 环检测；图片/音视频/PDF/其他附件嵌入；`|300x200` 尺寸与 alt；嵌入链接按原文档上下文解析并计入反链与图边；未发布链接不生成可点击 href。 |
+| BL-01、BL-02、BL-05 | 构建期反链索引，记录 source/snippet/kind/anchor；页面右侧栏按来源分组列出（模板只渲染来源标题链接，`items` 片段在模板中未输出）；嵌入、嵌入型 Markdown 链接与 Markdown 内链计入，自引用跳过。 |
+| GR-01、GR-02、GR-04、GR-05、GR-06、GR-07 | `graph.json` 节点=发布页+附加页+标签节点（`graph.showTags`/`removeTags`），边去重为无向对，含度/顶层目录分组/确定性初始布局（>1200 节点网格回退）；客户端 d3-force 实时模拟、拖拽钉住与回弹、hover 高亮、点击导航、滚轮缩放、pinch、平移、双击适配；局部图 1 跳 + 全局图。 |
+| SR-01、SR-03 | `static/contentIndex.json` 与搜索浮层：`Ctrl/Cmd+K`、`/`、`Esc`、上下键、`Enter`、Tab 循环、ARIA combobox/listbox/option/dialog、片段高亮与预览。索引字段只有 slug/url/title/tags/content（无 heading 层级/别名/路径/日期字段；正文截断 20000 rune）。 |
+| SITE-01、SITE-02、SITE-03、SITE-04、SITE-05、SITE-07、SITE-08、SITE-10、SITE-11、SITE-12 | URL 与目录/标签页、自动首页、404、`.nojekyll`、favicon；三栏布局 + TOC（h1–h3、至少 2 条、scrollspy）+ 反链 + 属性；主题持久化与 `prefers-color-scheme`；附件按引用拷贝，嵌入图片与 PDF iframe 带 `loading="lazy"`（普通 Markdown 图片不带）；排序确定；chroma 明暗；无框架 vanilla JS、KaTeX/Mermaid 按需加载；SPA（`X-Quartz-Go: spa` 请求头，无 JS 退化为多页）；悬停预览（约 120ms、`.popover-hint`、`data-no-popover`）。 |
+| FMT-01、FMT-02、FMT-03、FMT-06、FMT-07 | 附件按类型渲染；`.canvas` 只读渲染（text/file/link/group、边/颜色/箭头、平移缩放全屏、subpath 小节、危险 scheme 中和、同页锚点归一、键盘可达）；`.base` 子集（table/cards/list、`filters`、`formulas`、`order`、`sort`、`limit`、`file.hasTag/file.inFolder/file.hasProperty/icon/if` 与 `.contains/.startsWith/.endsWith`）；属性区（tags 置顶、pill/文本、隐藏保留字段与 `excalidraw-*`/`kanban-*`）；`.obsidian/types.json` 未读取。 |
+| PUB-01、PUB-02、PUB-04 | include/exclude glob + frontmatter rules；未发布链接标记；`--json-report` 的 `stats`/`doctor`/`timings` 与 `qg doctor` 人类可读报告。 |
+| BUILD-01、BUILD-02、BUILD-05、BUILD-06、BUILD-09 | scan→parse→publish→resolve→render→emit 分阶段计时；解析/渲染按 `runtime.NumCPU()` 并行（**无 `--concurrency` 参数**）；输出先写内存再清空旧目录（拒绝 `/`、vault 及其祖先），避免失败破坏旧产物；watch 去抖 180ms 全量重建，`serve` 带 `no-cache` 与 404 回退；`--profile` 输出阶段耗时。 |
+| CLI | `qg build/doctor/serve/version`；`--config/--vault/--out/--profile/--json-report`；`serve --port/--host/--no-watch`。 |
+| NFR 部分/AC-03/AC-04/AC-06/AC-07 | 确定性排序与无时间戳输出；图数据确定性单测；端到端 fixture；离线资源随二进制分发（默认 `<head>` 仍含 Google Fonts 外链）。 |
+
+### 12.2 缺失或与 1.0 原文有差异的部分
+
+- **增量与缓存**：`IN-06`、`BUILD-03`、`BUILD-04`、`BUILD-07`、`BUILD-08`、`CFG-04` 全部未实现；每次全量扫描/解析/渲染。`.quartz-go-cache` 只在忽略列表里。
+- **并发参数**：`BUILD-02` 的 `--concurrency` 未提供，并行度固定为 CPU 核数。
+- **SSE 与 dev server**：`BUILD-06` 只做 fsnotify 去抖全量重建，无 SSE 推送；`serve` 无 base path 选项。
+- **链接与图**：`LINK-03` 的 `permalink`/别名重定向页未做；`BL-03` 未链接提及、`BL-04` 出链列表、`BL-06` 反链 JSON 导出未做；`GR-03` 图过滤语法/孤立点/箭头/分组颜色/`.obsidian/graph.json` 导入未做；`GR-08` 附件节点未做；图标签节点已实现（可视为超出原 P2 范围）。
+- **搜索**：`SR-02` 的 CJK bigram 倒排未实现（改为全量 `contentIndex.json` + 客户端子串匹配）；`SR-04` 过滤语法未做；`SR-05` 索引分片/缓存未做；`SR-06` 中文查询回归测试未单独建立。
+- **页面与站点**：`SITE-06` 的 canonical/OG/RSS/Atom/sitemap/robots 未做；`SITE-09` 压缩/`--minify` 未做；`SITE-01` 标签页对子标签的聚合未做；`SITE-04` 的 TOC 只到 h3 且少于两条不显示（与需求原文「TOC + scrollspy」有细节差异）。
+- **Firefox/浏览器细节**：`SITE-11` SPA 已实现但无配置之外的退化测试记录。
+- **Obsidian 语法**：`MD-13` 行内脚注 `^[text]` 未实现（仅引用式脚注）；`MD-17` Obsidian URI 未做特殊样式；`MD-18` 只支持段落末尾块 ID，列表项块 ID 未实现；`MD-19` Dataview 行内字段未实现；`MD-11` 行号可选未实现；`MD-16` 只有 `allow`/`escape` 两种模式。
+- **链接解析与嵌入**：`LINK-09` `resolved.json` 未实现；`LINK-03` alias 重定向页未实现；`LINK-05` 的 `![[x.canvas]]` 不展开（作为普通链接输出）；Canvas link 节点外部危险 scheme 中和到 `#`，无额外提示。
+- **文件格式**：`FMT-04` Excalidraw、`FMT-05` Kanban 未实现（只有忽略前缀 / 模板过滤）；`.obsidian/types.json` 未读取；`.canvas` 的 `![[x.canvas]]` 嵌入未实现。
+- **发布**：`PUB-03` 标签页隐藏/暴露配置未实现。
+- **CLI 与安全**：`qg init` 未实现；`--strict`（2 退出码）未实现；`--clean/--force` 未实现；配置仅做字段名/枚举/年份校验，不做行号级 schema 报错。
+- **扩展点**：`EXT-01` 模板覆盖目录未实现（只有 `custom.scss`、`custom-head.html`、`static/` 三个约定入口）；`EXT-02` Go 扩展点未定义。
+- **NFR**：`go test -bench`、10k 合成 vault 压测报告、黄金样本与 Obsidian ground-truth 对比未落地；`BUILD-09` 只有阶段耗时、无最慢文件 Top N。
+- **里程碑 M4/M5 原列**：Kanban、行内脚注、SEO（RSS/sitemap）、Excalidraw、模板覆盖仍未做；Canvas、属性区、Bases 子集已完成。

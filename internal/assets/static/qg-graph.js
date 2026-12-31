@@ -16,6 +16,17 @@
   var d3Promise = null;
   var VISITED_KEY = 'graph-visited';
 
+  // clearGlobalGraphState removes every piece of page-level state the modal
+  // global graph sets, regardless of which path (Escape, close button, SPA
+  // navigation) ended it. It is safe to call when no overlay is open.
+  function clearGlobalGraphState() {
+    var rootEl = document.getElementById('quartz-root');
+    if (rootEl) rootEl.removeAttribute('inert');
+    document.documentElement.classList.remove('global-graph-open');
+    var overlays = document.querySelectorAll('.global-graph-outer.active');
+    for (var i = 0; i < overlays.length; i++) overlays[i].classList.remove('active');
+  }
+
   function cssVar(name, fallback) {
     return util.cssVar(name, fallback);
   }
@@ -65,6 +76,8 @@
     this.hover = -1;
     this.drag = null;
     this.pan = null;
+    this.touches = {};
+    this.pinch = null;
     this.userMovedView = false;
     this.autoFit = true;
 
@@ -172,6 +185,18 @@
 
   GraphView.prototype.stop = function () {
     if (this.sim) this.sim.stop();
+    var canvas = this.canvas;
+    if (canvas && canvas.releasePointerCapture) {
+      for (var id in this.touches) {
+        if (Object.prototype.hasOwnProperty.call(this.touches, id)) {
+          try { canvas.releasePointerCapture(id); } catch (e) {}
+        }
+      }
+    }
+    this.touches = {};
+    this.pinch = null;
+    this.drag = null;
+    this.pan = null;
   };
 
   GraphView.prototype.start = function () {
@@ -227,6 +252,53 @@
     }
   };
 
+  // Zoom around a canvas-local point, keeping the world point under it fixed.
+  GraphView.prototype.zoomAt = function (px, py, factor) {
+    var ns = Math.max(0.02, Math.min(20, this.scale * factor));
+    var k = ns / this.scale;
+    this.tx = px - (px - this.tx) * k;
+    this.ty = py - (py - this.ty) * k;
+    this.scale = ns;
+    this.userMovedView = true;
+    this.draw();
+  };
+
+  GraphView.prototype.zoomBy = function (factor) {
+    var w = this.canvas.clientWidth || 240;
+    var h = this.canvas.clientHeight || 200;
+    this.zoomAt(w / 2, h / 2, factor);
+  };
+
+  GraphView.prototype.reset = function () {
+    this.userMovedView = false;
+    this.fit();
+    this.draw();
+  };
+
+  // Wires the +/−/reset buttons rendered by the template next to one graph.
+  GraphView.prototype.bindControls = function (scope) {
+    if (!scope) return;
+    scope.__qgGraphView = this;
+    if (scope.__qgGraphControlsBound) return;
+    scope.__qgGraphControlsBound = true;
+    function view() { return scope.__qgGraphView; }
+    var zin = scope.querySelector('.graph-controls .graph-zoom-in');
+    var zout = scope.querySelector('.graph-controls .graph-zoom-out');
+    var reset = scope.querySelector('.graph-controls .graph-reset');
+    if (zin) zin.addEventListener('click', function (e) {
+      e.preventDefault();
+      if (view()) view().zoomBy(1.25);
+    });
+    if (zout) zout.addEventListener('click', function (e) {
+      e.preventDefault();
+      if (view()) view().zoomBy(1 / 1.25);
+    });
+    if (reset) reset.addEventListener('click', function (e) {
+      e.preventDefault();
+      if (view()) view().reset();
+    });
+  };
+
   GraphView.prototype._bind = function () {
     var self = this;
     var canvas = this.canvas;
@@ -240,7 +312,81 @@
       return [(x - self.tx) / self.scale, (y - self.ty) / self.scale];
     }
 
+    function activeTouchCount() {
+      var n = 0;
+      for (var id in self.touches) {
+        if (Object.prototype.hasOwnProperty.call(self.touches, id)) n++;
+      }
+      return n;
+    }
+
+    function pinchGeometry() {
+      var ids = Object.keys(self.touches);
+      var a = self.touches[ids[0]];
+      var b = self.touches[ids[1]];
+      var r = canvas.getBoundingClientRect();
+      var ax = a.x - r.left, ay = a.y - r.top;
+      var bx = b.x - r.left, by = b.y - r.top;
+      return {
+        dist: Math.max(1, Math.sqrt((ax - bx) * (ax - bx) + (ay - by) * (ay - by))),
+        cx: (ax + bx) / 2,
+        cy: (ay + by) / 2
+      };
+    }
+
+    function startPinch() {
+      if (activeTouchCount() < 2) {
+        self.pinch = null;
+        return;
+      }
+      var g = pinchGeometry();
+      self.pinch = {
+        dist: g.dist,
+        scale: self.scale,
+        wx: (g.cx - self.tx) / self.scale,
+        wy: (g.cy - self.ty) / self.scale
+      };
+    }
+
+    function movePinch() {
+      if (!self.pinch || activeTouchCount() < 2) return;
+      var g = pinchGeometry();
+      var ns = self.pinch.scale * (g.dist / self.pinch.dist);
+      ns = Math.max(0.02, Math.min(20, ns));
+      self.tx = g.cx - self.pinch.wx * ns;
+      self.ty = g.cy - self.pinch.wy * ns;
+      self.scale = ns;
+      self.userMovedView = true;
+      self.draw();
+    }
+
+    function rebaseRemainingTouch() {
+      for (var id in self.touches) {
+        if (!Object.prototype.hasOwnProperty.call(self.touches, id)) continue;
+        var t = self.touches[id];
+        self.pan = { sx: t.x, sy: t.y, tx: self.tx, ty: self.ty };
+        return;
+      }
+      self.pan = null;
+    }
+
     canvas.addEventListener('pointerdown', function (e) {
+      if (e.pointerType === 'touch') {
+        self.touches[e.pointerId] = { x: e.clientX, y: e.clientY };
+        try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+        if (activeTouchCount() >= 2) {
+          // Second finger: stop node drag / single-finger pan and pinch.
+          if (self.drag) {
+            releaseNode();
+            self.drag = null;
+          }
+          self.pan = null;
+          // A third finger joining an active pinch must not reset its base.
+          if (!self.pinch) startPinch();
+          e.preventDefault();
+          return;
+        }
+      }
       if (e.button !== 0) return;
       var p = local(e);
       var hit = self.pick(p[0], p[1]);
@@ -261,6 +407,25 @@
     });
 
     canvas.addEventListener('pointermove', function (e) {
+      if (e.pointerType === 'touch') {
+        var touch = self.touches[e.pointerId];
+        if (!touch) return;
+        touch.x = e.clientX;
+        touch.y = e.clientY;
+        if (self.pinch) {
+          if (activeTouchCount() < 2) {
+            self.pinch = null;
+            if (activeTouchCount() === 1) rebaseRemainingTouch();
+          } else {
+            movePinch();
+          }
+          return;
+        }
+        if (activeTouchCount() >= 2) {
+          startPinch();
+          return;
+        }
+      }
       if (self.drag) {
         var d = self.drag;
         if (Math.abs(e.clientX - d.sx) + Math.abs(e.clientY - d.sy) > 4) d.moved = true;
@@ -303,6 +468,17 @@
     }
 
     canvas.addEventListener('pointerup', function (e) {
+      if (e.pointerType === 'touch') {
+        delete self.touches[e.pointerId];
+        try { canvas.releasePointerCapture(e.pointerId); } catch (err) {}
+        if (self.pinch) {
+          if (activeTouchCount() < 2) self.pinch = null;
+          self.drag = null;
+          if (activeTouchCount() === 1) rebaseRemainingTouch();
+          else self.pan = null;
+          return;
+        }
+      }
       var d = releaseNode();
       if (d) {
         self.drag = null;
@@ -312,6 +488,19 @@
       try { canvas.releasePointerCapture(e.pointerId); } catch (err) {}
     });
     canvas.addEventListener('pointercancel', function (e) {
+      if (e.pointerType === 'touch') {
+        delete self.touches[e.pointerId];
+        if (activeTouchCount() < 2) self.pinch = null;
+        releaseNode();
+        self.drag = null;
+        if (activeTouchCount() === 1) {
+          rebaseRemainingTouch();
+        } else {
+          self.pan = null;
+        }
+        try { canvas.releasePointerCapture(e.pointerId); } catch (err) {}
+        return;
+      }
       releaseNode();
       self.drag = null;
       self.pan = null;
@@ -319,7 +508,7 @@
     });
 
     canvas.addEventListener('pointerleave', function () {
-      if (self.drag || self.pan) return;
+      if (self.drag || self.pan || activeTouchCount() > 0) return;
       if (self.hover >= 0) {
         self.hover = -1;
         canvas.style.cursor = 'grab';
@@ -332,19 +521,11 @@
       var p = local(e);
       var factor = Math.exp(-e.deltaY * 0.0015);
       factor = Math.max(0.5, Math.min(2, factor));
-      var ns = Math.max(0.02, Math.min(20, self.scale * factor));
-      var k = ns / self.scale;
-      self.tx = p[0] - (p[0] - self.tx) * k;
-      self.ty = p[1] - (p[1] - self.ty) * k;
-      self.scale = ns;
-      self.userMovedView = true;
-      self.draw();
+      self.zoomAt(p[0], p[1], factor);
     }, { passive: false });
 
     canvas.addEventListener('dblclick', function () {
-      self.userMovedView = false;
-      self.fit();
-      self.draw();
+      self.reset();
     });
   };
 
@@ -535,6 +716,7 @@
         }
       }
       var view = new GraphView(localCanvas, data, subset, current, {});
+      view.bindControls(localWrap);
       views.push(view);
       view.draw();
     } else if (localWrap) {
@@ -547,6 +729,9 @@
     var allIdx = null;
     var globalView = null;
 
+    var closeBtn = overlay.querySelector('.global-graph-close');
+    var opener = null;
+
     function openGlobal() {
       if (!allIdx) {
         allIdx = [];
@@ -555,7 +740,14 @@
       // A position:sticky sidebar creates a stacking context; reparent the
       // overlay to <body> so it covers the whole page (Quartz layer order).
       if (overlay.parentElement !== document.body) document.body.appendChild(overlay);
+      opener = document.activeElement;
       overlay.classList.add('active');
+      // The dialog is modal: keep the page behind it out of the tab order and
+      // accessibility tree while it is open.
+      var rootEl = document.getElementById('quartz-root');
+      if (rootEl) rootEl.setAttribute('inert', '');
+      document.documentElement.classList.add('global-graph-open');
+      if (closeBtn) closeBtn.focus();
       if (!globalView) {
         var c = overlay.querySelector('.global-graph-container canvas');
         globalView = new GraphView(c, data, allIdx, current, { global: true });
@@ -563,10 +755,13 @@
       } else {
         globalView.start();
       }
+      globalView.bindControls(overlay.querySelector('.global-graph-container'));
     }
 
     function closeGlobal() {
+      var wasActive = overlay.classList.contains('active');
       overlay.classList.remove('active');
+      clearGlobalGraphState();
       if (globalView) {
         globalView.stop();
         if (globalView.hover >= 0) {
@@ -574,10 +769,16 @@
           globalView.draw();
         }
       }
-      panel.__qgCloseGlobal = null;
+      if (wasActive && opener && typeof opener.focus === 'function') {
+        try { opener.focus({ preventScroll: true }); } catch (e) { opener.focus(); }
+      }
+      opener = null;
+      // Keep panel.__qgCloseGlobal registered: the Escape handler calls it on
+      // every subsequent open too (clearing it broke Esc on the second open).
     }
 
     globalBtn.addEventListener('click', openGlobal);
+    if (closeBtn) closeBtn.addEventListener('click', closeGlobal);
     overlay.addEventListener('mousedown', function (e) {
       if (e.target === overlay) closeGlobal();
     });
@@ -585,6 +786,9 @@
   }
 
   function stopAll() {
+    // stopAll is also called by SPA navigation: drop the modal state and the
+    // detached overlay's close hook so nothing points at the old page DOM.
+    clearGlobalGraphState();
     for (var i = 0; i < views.length; i++) {
       if (views[i].stop) views[i].stop();
     }
@@ -618,12 +822,31 @@
   function init() {
     window.addEventListener('resize', redraw);
     document.addEventListener('keydown', function (e) {
-      if (e.key !== 'Escape') return;
       var panel = document.querySelector('.graph');
-      if (panel && panel.__qgCloseGlobal) panel.__qgCloseGlobal();
-      else {
-        var overlay = document.querySelector('.global-graph-outer.active');
-        if (overlay) overlay.classList.remove('active');
+      var overlay = document.querySelector('.global-graph-outer.active');
+      if (!overlay) return;
+      if (e.key === 'Escape') {
+        if (panel && panel.__qgCloseGlobal) panel.__qgCloseGlobal();
+        else {
+          clearGlobalGraphState();
+          for (var vi = 0; vi < views.length; vi++) views[vi].stop();
+        }
+        return;
+      }
+      if (e.key === 'Tab') {
+        // Keep focus inside the modal dialog (only the close button is
+        // focusable in the overlay).
+        var focusables = overlay.querySelectorAll('button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])');
+        if (!focusables.length) { e.preventDefault(); return; }
+        var first = focusables[0], last = focusables[focusables.length - 1];
+        var active = document.activeElement;
+        if (e.shiftKey && (active === first || !overlay.contains(active))) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && (active === last || !overlay.contains(active))) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     });
   }

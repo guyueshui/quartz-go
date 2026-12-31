@@ -22,11 +22,19 @@ func (r *nodeRenderer) renderBlockquote(w util.BufWriter, src []byte, node ast.N
 	typ = canonicalCallout(typ)
 	title, _ := attrString(node, "data-callout-title")
 	if title == "" {
-		title = defaultCalloutTitle(origType)
+		if r.zh() {
+			title = zhCalloutTitle(typ, origType)
+		} else {
+			title = defaultCalloutTitle(origType)
+		}
 	}
 	fold, _ := attrString(node, "data-callout-fold")
 	if entering {
-		writeCalloutOpen(w, typ, fold, title)
+		label := "Toggle callout"
+		if r.zh() {
+			label = "折叠或展开标注"
+		}
+		writeCalloutOpen(w, typ, fold, title, label)
 	} else {
 		w.WriteString("</div>\n</div>\n")
 	}
@@ -54,9 +62,35 @@ func defaultCalloutTitle(typ string) string {
 	return capitalize(strings.ReplaceAll(typ, "-", " "))
 }
 
+// zhCalloutTitles mirrors Quartz's zh-CN callout labels. Types outside the
+// canonical set (including aliases not folded by canonicalCallout) keep the
+// English fallback so custom callouts stay recognizable.
+var zhCalloutTitles = map[string]string{
+	"note":     "笔记",
+	"abstract": "摘要",
+	"info":     "提示",
+	"todo":     "待办",
+	"tip":      "提示",
+	"success":  "成功",
+	"question": "问题",
+	"warning":  "警告",
+	"failure":  "失败",
+	"danger":   "危险",
+	"bug":      "错误",
+	"example":  "示例",
+	"quote":    "引用",
+}
+
+func zhCalloutTitle(canonical, raw string) string {
+	if t, ok := zhCalloutTitles[canonical]; ok {
+		return t
+	}
+	return defaultCalloutTitle(raw)
+}
+
 // writeCalloutOpen writes the callout wrapper and title bar. Fold is "" for a
 // non-collapsible callout, "+" for an expanded one and "-" for a collapsed one.
-func writeCalloutOpen(w util.BufWriter, typ, fold, title string) {
+func writeCalloutOpen(w util.BufWriter, typ, fold, title, foldLabel string) {
 	class := "callout " + typ
 	if fold != "" {
 		class += " is-collapsible"
@@ -67,7 +101,14 @@ func writeCalloutOpen(w util.BufWriter, typ, fold, title string) {
 	fmt.Fprintf(w, `<div class="%s" data-callout="%s" data-callout-fold="%s"><div class="callout-title"><div class="callout-icon"></div><div class="callout-title-inner">%s</div>`,
 		stdhtml.EscapeString(class), stdhtml.EscapeString(typ), stdhtml.EscapeString(fold), stdhtml.EscapeString(title))
 	if fold != "" {
-		w.WriteString(`<div class="fold-callout-icon"></div>`)
+		// A real button so keyboard and screen-reader users can collapse the
+		// callout; qg-ui.js keeps aria-expanded in sync.
+		expanded := "true"
+		if fold == "-" {
+			expanded = "false"
+		}
+		fmt.Fprintf(w, `<button type="button" class="fold-callout-icon" aria-expanded="%s" aria-label="%s"></button>`,
+			expanded, stdhtml.EscapeString(foldLabel))
 	}
 	w.WriteString(`</div><div class="callout-content">` + "\n")
 }

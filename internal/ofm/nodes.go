@@ -51,14 +51,17 @@ type WikiLink struct {
 	Raw    string
 
 	// Resolution results (filled by the site resolver).
-	Href           string
-	Broken         bool
-	Unpublished    bool
-	Asset          bool
-	AssetFile      string // vault-relative path for attachment embeds
-	TargetDoc      *Doc
-	Expand         bool   // expand note embed inline
-	EmbedHTML      string // pre-rendered HTML for embedded extra pages (e.g. .base)
+	Href        string
+	Broken      bool
+	Unpublished bool
+	Asset       bool
+	AssetFile   string // vault-relative path for attachment embeds
+	TargetDoc   *Doc
+	Expand      bool   // expand note embed inline
+	EmbedHTML   string // pre-rendered HTML for embedded extra pages (e.g. .base)
+	// EmbedHTMLSlug is the page slug EmbedHTML's relative links were rendered
+	// for; the renderer rebases them when the note is embedded on another page.
+	EmbedHTMLSlug  string
 	AnchorKind     string // "", "heading", "block"
 	ResolvedAnchor string
 	AnchorBroken   bool

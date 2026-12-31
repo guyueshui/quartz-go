@@ -1,6 +1,8 @@
 package ofm
 
 import (
+	"bufio"
+	"bytes"
 	"fmt"
 	stdhtml "html"
 	"path"
@@ -15,12 +17,16 @@ import (
 // embed, or a pre-rendered extra page. Embeds that cannot be expanded fall
 // back to a plain link.
 func (r *nodeRenderer) renderEmbed(w util.BufWriter, n *WikiLink) (ast.WalkStatus, error) {
-	if writeUnavailableWikiLink(w, n, false) {
+	if r.writeUnavailableWikiLink(w, n, false) {
 		return ast.WalkSkipChildren, nil
 	}
 	_, insideParagraph := n.Parent().(*ast.Paragraph)
 	if n.EmbedHTML != "" && !insideParagraph {
-		w.WriteString(n.EmbedHTML)
+		html := n.EmbedHTML
+		if r.pageSlug != "" && n.EmbedHTMLSlug != "" {
+			html = rebaseEmbedHTML(html, n.EmbedHTMLSlug, r.pageSlug)
+		}
+		w.WriteString(html)
 		return ast.WalkSkipChildren, nil
 	}
 	if n.Asset {
@@ -29,7 +35,7 @@ func (r *nodeRenderer) renderEmbed(w util.BufWriter, n *WikiLink) (ast.WalkStatu
 	}
 	// Inline note embeds (inside a paragraph) stay as links to keep the HTML valid.
 	if !n.Expand || n.TargetDoc == nil || insideParagraph {
-		writeWikiLinkAnchor(w, n)
+		r.writeWikiLinkAnchor(w, n)
 		return ast.WalkSkipChildren, nil
 	}
 	if err := r.renderTransclusion(w, n); err != nil {
@@ -38,23 +44,63 @@ func (r *nodeRenderer) renderEmbed(w util.BufWriter, n *WikiLink) (ast.WalkStatu
 	return ast.WalkSkipChildren, nil
 }
 
-func writeWikiLinkAnchor(w util.BufWriter, n *WikiLink) {
+func (r *nodeRenderer) writeWikiLinkAnchor(w util.BufWriter, n *WikiLink) {
 	fmt.Fprintf(w, `<a class="internal internal-link" href="%s">%s</a>`,
-		stdhtml.EscapeString(n.Href), stdhtml.EscapeString(wikiDisplay(n)))
+		stdhtml.EscapeString(r.href(n, n.Href)), stdhtml.EscapeString(wikiDisplay(n)))
 }
 
 // renderTransclusion writes the blockquote wrapper around an expanded note
 // embed, then its body and a link back to the source note.
 func (r *nodeRenderer) renderTransclusion(w util.BufWriter, n *WikiLink) error {
 	doc := n.TargetDoc
-	fmt.Fprintf(w, `<blockquote class="transclude" data-url="%s" data-slug="%s">`,
-		stdhtml.EscapeString(n.Href), stdhtml.EscapeString(doc.Slug))
-	if err := r.renderTranscludedBody(w, doc, n); err != nil {
+	// Every expanded embed gets its own id prefix so its headings, block
+	// anchors and footnotes never collide with the host page or with another
+	// embedding of the same note.
+	prefix := r.nextTransclusionPrefix(doc.Source)
+
+	// Render the body into a buffer first so the whole fragment (including
+	// nested transclusions, which have already prefixed their own content)
+	// can be namespaced in one pass. Nested embeds therefore end up with
+	// one prefix layer per enclosing transclusion.
+	var body bytes.Buffer
+	bw := bufio.NewWriter(&body)
+	if err := r.renderTranscludedBody(bw, doc, n); err != nil {
 		return err
 	}
-	fmt.Fprintf(w, `<a class="internal internal-link transclude-src" href="%s">Link to original</a></blockquote>`,
-		stdhtml.EscapeString(n.Href))
+	if err := bw.Flush(); err != nil {
+		return err
+	}
+	html := prefixFragmentIDs(body.String(), prefix)
+	r.sawTransclusion = true
+
+	href := r.href(n, n.Href)
+	fmt.Fprintf(w, `<blockquote class="transclude" data-url="%s" data-slug="%s">`,
+		stdhtml.EscapeString(href), stdhtml.EscapeString(doc.Slug))
+	w.WriteString(html)
+	linkLabel := "Link to original"
+	if r.zh() {
+		linkLabel = "指向原始笔记的链接"
+	}
+	fmt.Fprintf(w, `<a class="internal internal-link transclude-src" href="%s">%s</a></blockquote>`,
+		stdhtml.EscapeString(href), linkLabel)
 	return nil
+}
+
+// nextTransclusionPrefix allocates the id prefix of one expanded embed. The
+// trailing "~" (not produced by heading slugs, block ids or "fn:" ids) keeps
+// the prefix distinct from the id it namespaces. A prefix already present in
+// the host source or the target note is skipped so a host or embedded raw id
+// can never be shadowed by an embed prefix.
+func (r *nodeRenderer) nextTransclusionPrefix(targetSource []byte) string {
+	for {
+		r.transcludeSeq++
+		prefix := "transclude-" + strconv.Itoa(r.transcludeSeq) + "~"
+		if !bytes.Contains(r.hostSource, []byte(prefix)) &&
+			!bytes.Contains(targetSource, []byte(prefix)) &&
+			(r.sess == nil || !r.sess.hasIDPrefix(prefix)) {
+			return prefix
+		}
+	}
 }
 
 // renderTranscludedBody renders only the requested anchor of doc; with no
@@ -115,23 +161,23 @@ func (r *nodeRenderer) renderAssetEmbed(w util.BufWriter, n *WikiLink) {
 	}
 	switch {
 	case imageExts[ext]:
-		writeImageEmbed(w, n, alt)
+		r.writeImageEmbed(w, n, alt)
 	case audioExts[ext]:
-		fmt.Fprintf(w, `<audio class="internal-embed" controls src="%s"></audio>`, stdhtml.EscapeString(n.Href))
+		fmt.Fprintf(w, `<audio class="internal-embed" controls src="%s"></audio>`, stdhtml.EscapeString(r.href(n, n.Href)))
 	case videoExts[ext]:
-		fmt.Fprintf(w, `<video class="internal-embed" controls src="%s"></video>`, stdhtml.EscapeString(n.Href))
+		fmt.Fprintf(w, `<video class="internal-embed" controls src="%s"></video>`, stdhtml.EscapeString(r.href(n, n.Href)))
 	case ext == ".pdf":
-		fmt.Fprintf(w, `<iframe class="pdf-embed internal-embed" src="%s" loading="lazy"></iframe>`, stdhtml.EscapeString(n.Href))
+		fmt.Fprintf(w, `<iframe class="pdf-embed internal-embed" src="%s" loading="lazy"></iframe>`, stdhtml.EscapeString(r.href(n, n.Href)))
 	default:
 		fmt.Fprintf(w, `<a class="internal internal-link internal-embed asset-link" href="%s">%s</a>`,
-			stdhtml.EscapeString(n.Href), stdhtml.EscapeString(alt))
+			stdhtml.EscapeString(r.href(n, n.Href)), stdhtml.EscapeString(alt))
 	}
 }
 
-func writeImageEmbed(w util.BufWriter, n *WikiLink, alt string) {
+func (r *nodeRenderer) writeImageEmbed(w util.BufWriter, n *WikiLink, alt string) {
 	width, height, ok := parseImageSize(n.Alias)
 	fmt.Fprintf(w, `<img class="internal-embed" src="%s" alt="%s" loading="lazy"`,
-		stdhtml.EscapeString(n.Href), stdhtml.EscapeString(alt))
+		stdhtml.EscapeString(r.href(n, n.Href)), stdhtml.EscapeString(alt))
 	if ok {
 		if width > 0 {
 			fmt.Fprintf(w, ` width="%d"`, width)

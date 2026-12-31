@@ -126,6 +126,11 @@ type Site struct {
 	renderNote func(*ofm.Doc, string) ([]byte, error)
 
 	Stats *Stats
+
+	// audit holds structured diagnostics collected while resolving links
+	// (markdown images that cannot render, broken heading anchors). Audit
+	// exposes them through a DoctorReport.
+	audit auditLog
 }
 
 // Build runs the whole pipeline and returns the site with stats populated.
@@ -201,6 +206,7 @@ func (s *Site) initEngine() {
 	s.Engine = ofm.NewEngine(ofm.Options{
 		StrictLineBreaks: strict,
 		RawHTML:          s.Cfg.Markdown.RawHTML,
+		Lang:             s.Cfg.Site.Lang,
 	})
 }
 

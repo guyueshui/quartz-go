@@ -3,7 +3,6 @@ package site
 import (
 	stdhtml "html"
 	"html/template"
-	"strconv"
 	"strings"
 
 	"github.com/yychi/quartz-go/internal/slug"
@@ -22,13 +21,14 @@ func (s *Site) tagIndexPageData() *PageData {
 			return nil
 		}
 	}
-	const title = "Tag index"
+	ui := s.ui()
+	title := ui.TagIndex
 	data := s.makePageData(tagIndexSlug, title, "", nil)
 	data.Layout = layoutListing
 	data.Listing = template.HTML(s.tagIndexHTML())
 	data.ArticleTitle = title
 	data.Breadcrumbs = []CrumbView{
-		{Name: "Home", Href: slug.PageHref(tagIndexSlug, "index")},
+		{Name: ui.Home, Href: slug.PageHref(tagIndexSlug, "index")},
 		{Name: title, Last: true},
 	}
 	return data
@@ -38,6 +38,7 @@ func (s *Site) tagIndexPageData() *PageData {
 func (s *Site) tagIndexHTML() string {
 	var b strings.Builder
 	b.WriteString(`<div class="tag-index">`)
+	ui := s.ui()
 	for _, key := range s.TagOrder {
 		g := s.Tags[key]
 		b.WriteString(`<section class="tag-index-group">`)
@@ -46,18 +47,11 @@ func (s *Site) tagIndexHTML() string {
 		b.WriteString(`">`)
 		b.WriteString(stdhtml.EscapeString(g.Name))
 		b.WriteString(`</a> <span class="tag-index-count">`)
-		b.WriteString(tagCountLabel(len(g.Docs)))
+		b.WriteString(stdhtml.EscapeString(ui.TagCount(len(g.Docs))))
 		b.WriteString(`</span></h2>`)
 		b.WriteString(s.docsListingHTML(tagIndexSlug, g.Docs))
 		b.WriteString(`</section>`)
 	}
 	b.WriteString(`</div>`)
 	return b.String()
-}
-
-func tagCountLabel(n int) string {
-	if n == 1 {
-		return "1 item"
-	}
-	return strconv.Itoa(n) + " items"
 }

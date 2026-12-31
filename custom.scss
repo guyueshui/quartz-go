@@ -6,7 +6,7 @@
 //   $light $lightgray $gray $darkgray $dark $secondary $tertiary $highlight $textHighlight
 //   $darkmode-light $darkmode-lightgray $darkmode-gray $darkmode-darkgray $darkmode-dark
 //   $darkmode-secondary $darkmode-tertiary $darkmode-highlight $darkmode-textHighlight
-//   字体：$titleFont $headerFont $bodyFont $codeFont
+//   字体：$titleFont $headerFont $bodyFont $codeFont $tagFont（$tagFont 默认等于 $codeFont）
 //
 // 示例：
 // $secondary: #0b7285;
@@ -45,6 +45,7 @@
 $secondary: #075db3;
 $darkmode-secondary: #91caff;
 $codeFont: "Courier New", $codeFont;
+$tagFont: "Maple Mono CN Thin", $codeFont;
 $headerFont: "Linux Biolinum O", $headerFont;
 $bodyFont: "Linux Libertine O", $bodyFont;
 
