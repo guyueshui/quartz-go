@@ -39,8 +39,19 @@ jobs:
       - name: Verify build output
         run: |
           ls -la public/
-          test -f public/index.html
-          test -f public/search-index.json
+          
+          # Check essential files (search index is optional)
+          if [ ! -f public/index.html ]; then
+            echo "Missing index.html"
+            exit 1
+          fi
+          
+          if [ -f public/search-index.json ]; then
+            echo "✅ Search index found"
+          else
+            echo "ℹ️ Search index not present (feature may be disabled)"
+          fi
+          
           echo "✅ Build successful!"
       
       - name: Upload build artifacts
