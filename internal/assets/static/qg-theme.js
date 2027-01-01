@@ -8,20 +8,35 @@
   'use strict';
 
   var QG = window.__qg || (window.__qg = {});
+  var util = QG.util;
   var root = document.documentElement;
   var THEME_KEY = 'theme';
+  var each = util.each;
+  var isMobileLayout = util.isMobileLayout;
+
+  function sidebarBars() {
+    return document.querySelectorAll('.sidebar.left, .sidebar.right');
+  }
 
   function current() {
     return root.getAttribute('saved-theme') || 'light';
   }
 
+  // Toggle button state: aria-pressed reflects the mode, and the accessible
+  // name is the action a click performs.
+  function syncToggleButtons(selector, pressed, onLabel, offLabel) {
+    each(document.querySelectorAll(selector), function (btn) {
+      btn.setAttribute('aria-pressed', pressed ? 'true' : 'false');
+      btn.setAttribute('aria-label', pressed ? onLabel : offLabel);
+    });
+  }
+
   function syncCodeTheme() {
     var dark = current() === 'dark';
-    var nodes = document.querySelectorAll('.chroma.light, .chroma.dark');
-    for (var i = 0; i < nodes.length; i++) {
-      nodes[i].classList.toggle('dark', dark);
-      nodes[i].classList.toggle('light', !dark);
-    }
+    each(document.querySelectorAll('.chroma.light, .chroma.dark'), function (node) {
+      node.classList.toggle('dark', dark);
+      node.classList.toggle('light', !dark);
+    });
   }
 
   function readerOn() {
@@ -31,28 +46,17 @@
   // Toggle buttons expose their state via aria-pressed and keep an
   // action-oriented accessible name that matches the current state.
   function syncHeaderButtons() {
-    var util = QG.util;
-    var dark = current() === 'dark';
-    var themes = document.querySelectorAll('.darkmode');
-    for (var i = 0; i < themes.length; i++) {
-      themes[i].setAttribute('aria-pressed', dark ? 'true' : 'false');
-      themes[i].setAttribute('aria-label', dark
-        ? util.pick('Switch to light mode', '切换到浅色模式')
-        : util.pick('Switch to dark mode', '切换到深色模式'));
-    }
-    var on = readerOn();
-    var readers = document.querySelectorAll('.readermode');
-    for (var r = 0; r < readers.length; r++) {
-      readers[r].setAttribute('aria-pressed', on ? 'true' : 'false');
-      readers[r].setAttribute('aria-label', on
-        ? util.pick('Exit reader mode', '退出阅读模式')
-        : util.pick('Enter reader mode', '进入阅读模式'));
-    }
+    syncToggleButtons('.darkmode', current() === 'dark',
+      util.pick('Switch to light mode', '切换到浅色模式'),
+      util.pick('Switch to dark mode', '切换到深色模式'));
+    syncToggleButtons('.readermode', readerOn(),
+      util.pick('Exit reader mode', '退出阅读模式'),
+      util.pick('Enter reader mode', '进入阅读模式'));
   }
 
   function set(theme) {
     root.setAttribute('saved-theme', theme);
-    QG.util.storageSet(THEME_KEY, theme);
+    util.storageSet(THEME_KEY, theme);
     syncCodeTheme();
     syncHeaderButtons();
     if (QG.graph) QG.graph.redraw();
@@ -77,48 +81,39 @@
   // so the position is tracked from document-level mousemove events instead).
   function applyReaderInert() {
     var on = readerOn();
-    var mobile = window.matchMedia
-      ? window.matchMedia('(max-width: 800px)').matches
-      : window.innerWidth <= 800;
-    var bars = document.querySelectorAll('.sidebar.left, .sidebar.right');
-    for (var i = 0; i < bars.length; i++) {
-      var bar = bars[i];
+    var mobile = isMobileLayout();
+    each(sidebarBars(), function (bar) {
       if (!on) bar.classList.remove('qg-reveal');
       var isMobileBar = mobile && bar.classList.contains('left');
       var hidden = on && !isMobileBar && !bar.classList.contains('qg-reveal');
       if (hidden) bar.setAttribute('inert', '');
       else bar.removeAttribute('inert');
-    }
+    });
   }
 
   function setupReaderHover() {
     document.addEventListener('mousemove', function (e) {
       if (!readerOn()) return;
-      var mobile = window.matchMedia
-        ? window.matchMedia('(max-width: 800px)').matches
-        : window.innerWidth <= 800;
-      var bars = document.querySelectorAll('.sidebar.left, .sidebar.right');
-      for (var i = 0; i < bars.length; i++) {
-        var bar = bars[i];
-        if (mobile && bar.classList.contains('left')) continue;
+      var mobile = isMobileLayout();
+      each(sidebarBars(), function (bar) {
+        if (mobile && bar.classList.contains('left')) return;
         // The search dialog is open inside this sidebar; keep it revealed.
-        if (bar.dataset.searchReveal === '1') continue;
+        if (bar.dataset.searchReveal === '1') return;
         var r = bar.getBoundingClientRect();
         var inside = r.width > 0 && r.height > 0 &&
           e.clientX >= r.left && e.clientX <= r.right &&
           e.clientY >= r.top && e.clientY <= r.bottom;
-        if (inside === bar.classList.contains('qg-reveal')) continue;
+        if (inside === bar.classList.contains('qg-reveal')) return;
         bar.classList.toggle('qg-reveal', inside);
         applyReaderInert();
-      }
+      });
     });
     document.addEventListener('mouseleave', function () {
       if (!readerOn()) return;
-      var bars = document.querySelectorAll('.sidebar.qg-reveal');
-      for (var i = 0; i < bars.length; i++) {
-        if (bars[i].dataset.searchReveal === '1') continue;
-        bars[i].classList.remove('qg-reveal');
-      }
+      each(document.querySelectorAll('.sidebar.qg-reveal'), function (bar) {
+        if (bar.dataset.searchReveal === '1') return;
+        bar.classList.remove('qg-reveal');
+      });
       applyReaderInert();
     });
     window.addEventListener('resize', applyReaderInert);
@@ -134,11 +129,21 @@
   function setupReaderKeyboard() {
     document.addEventListener('keydown', function (e) {
       if (e.key !== 'Tab' || !readerOn()) return;
-      var bars = document.querySelectorAll('.sidebar.left, .sidebar.right');
-      for (var i = 0; i < bars.length; i++) {
-        bars[i].classList.add('qg-reveal');
-        bars[i].removeAttribute('inert');
-      }
+      each(sidebarBars(), function (bar) {
+        bar.classList.add('qg-reveal');
+        bar.removeAttribute('inert');
+      });
+    });
+  }
+
+  // Binds one click handler per matching element. afterNav() may run again on
+  // the same DOM (or after a swap replaced it), so the dataset flag guards
+  // against double-binding while fresh elements still get bound.
+  function bindOnce(selector, handler) {
+    each(document.querySelectorAll(selector), function (el) {
+      if (el.dataset.qgBound === '1') return;
+      el.dataset.qgBound = '1';
+      el.addEventListener('click', handler);
     });
   }
 
@@ -149,22 +154,12 @@
       setupReaderKeyboard();
     }
     applyReaderInert();
-    var themes = document.querySelectorAll('.darkmode');
-    for (var i = 0; i < themes.length; i++) {
-      if (themes[i].dataset.qgBound === '1') continue;
-      themes[i].dataset.qgBound = '1';
-      themes[i].addEventListener('click', function () {
-        set(current() === 'dark' ? 'light' : 'dark');
-      });
-    }
-    var readers = document.querySelectorAll('.readermode');
-    for (var r = 0; r < readers.length; r++) {
-      if (readers[r].dataset.qgBound === '1') continue;
-      readers[r].dataset.qgBound = '1';
-      readers[r].addEventListener('click', function () {
-        setReader(!readerOn());
-      });
-    }
+    bindOnce('.darkmode', function () {
+      set(current() === 'dark' ? 'light' : 'dark');
+    });
+    bindOnce('.readermode', function () {
+      setReader(!readerOn());
+    });
     syncHeaderButtons();
   }
 

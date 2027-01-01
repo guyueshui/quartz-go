@@ -118,7 +118,5 @@ func uniqueIssues(in []LinkIssue) []LinkIssue {
 // warnings are capped at 200. Callers that keep their legacy warning text
 // (the markdown-note case) still emit it.
 func (s *Site) noteBrokenImage(source *ofm.Doc, target, reason string) {
-	s.audit.images = append(s.audit.images, LinkIssue{
-		Source: source.RelPath, Target: target, Reason: reason,
-	})
+	s.audit.images = append(s.audit.images, linkIssue(source, target, reason))
 }

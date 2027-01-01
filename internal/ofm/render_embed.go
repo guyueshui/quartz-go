@@ -45,8 +45,7 @@ func (r *nodeRenderer) renderEmbed(w util.BufWriter, n *WikiLink) (ast.WalkStatu
 }
 
 func (r *nodeRenderer) writeWikiLinkAnchor(w util.BufWriter, n *WikiLink) {
-	fmt.Fprintf(w, `<a class="internal internal-link" href="%s">%s</a>`,
-		stdhtml.EscapeString(r.href(n, n.Href)), stdhtml.EscapeString(wikiDisplay(n)))
+	writeInternalAnchor(w, "internal internal-link", r.href(n, n.Href), wikiDisplay(n))
 }
 
 // renderTransclusion writes the blockquote wrapper around an expanded note
@@ -77,10 +76,7 @@ func (r *nodeRenderer) renderTransclusion(w util.BufWriter, n *WikiLink) error {
 	fmt.Fprintf(w, `<blockquote class="transclude" data-url="%s" data-slug="%s">`,
 		stdhtml.EscapeString(href), stdhtml.EscapeString(doc.Slug))
 	w.WriteString(html)
-	linkLabel := "Link to original"
-	if r.zh() {
-		linkLabel = "指向原始笔记的链接"
-	}
+	linkLabel := r.localize("指向原始笔记的链接", "Link to original")
 	fmt.Fprintf(w, `<a class="internal internal-link transclude-src" href="%s">%s</a></blockquote>`,
 		stdhtml.EscapeString(href), linkLabel)
 	return nil
@@ -128,18 +124,24 @@ func (r *nodeRenderer) renderTranscludedBody(w util.BufWriter, doc *Doc, n *Wiki
 // heading itself plus following blocks up to the next heading of level <= it.
 func HeadingSection(doc *Doc, anchor string) []ast.Node {
 	var out []ast.Node
+	// The section starts at the matching heading and ends just before the next
+	// heading of the same or a higher level. targetLevel == 0 means "not
+	// started yet".
 	targetLevel := 0
 	for c := doc.AST.FirstChild(); c != nil; c = c.NextSibling() {
+		h, isHeading := c.(*ast.Heading)
 		if targetLevel == 0 {
-			if h, ok := c.(*ast.Heading); ok {
-				if v, ok := attrString(h, "id"); ok && v == anchor {
+			if isHeading {
+				// The id attribute must be present: a heading without one
+				// never matches an anchor, even the empty string.
+				if id, ok := attrString(h, "id"); ok && id == anchor {
 					targetLevel = h.Level
 				}
 			}
 			if targetLevel == 0 {
 				continue
 			}
-		} else if h, ok := c.(*ast.Heading); ok && h.Level <= targetLevel {
+		} else if isHeading && h.Level <= targetLevel {
 			break
 		}
 		out = append(out, c)
@@ -159,18 +161,19 @@ func (r *nodeRenderer) renderAssetEmbed(w util.BufWriter, n *WikiLink) {
 	if _, _, isSize := parseImageSize(n.Alias); isSize || strings.TrimSpace(alt) == "" {
 		alt = path.Base(n.AssetFile)
 	}
+	src := stdhtml.EscapeString(r.href(n, n.Href))
 	switch {
 	case imageExts[ext]:
 		r.writeImageEmbed(w, n, alt)
 	case audioExts[ext]:
-		fmt.Fprintf(w, `<audio class="internal-embed" controls src="%s"></audio>`, stdhtml.EscapeString(r.href(n, n.Href)))
+		fmt.Fprintf(w, `<audio class="internal-embed" controls src="%s"></audio>`, src)
 	case videoExts[ext]:
-		fmt.Fprintf(w, `<video class="internal-embed" controls src="%s"></video>`, stdhtml.EscapeString(r.href(n, n.Href)))
+		fmt.Fprintf(w, `<video class="internal-embed" controls src="%s"></video>`, src)
 	case ext == ".pdf":
-		fmt.Fprintf(w, `<iframe class="pdf-embed internal-embed" src="%s" loading="lazy"></iframe>`, stdhtml.EscapeString(r.href(n, n.Href)))
+		fmt.Fprintf(w, `<iframe class="pdf-embed internal-embed" src="%s" loading="lazy"></iframe>`, src)
 	default:
 		fmt.Fprintf(w, `<a class="internal internal-link internal-embed asset-link" href="%s">%s</a>`,
-			stdhtml.EscapeString(r.href(n, n.Href)), stdhtml.EscapeString(alt))
+			src, stdhtml.EscapeString(alt))
 	}
 }
 

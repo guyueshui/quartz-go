@@ -158,9 +158,6 @@
     {{end}}
     <hr>
     <div class="page-footer"></div>
-    <footer>
-      {{.Footer}}
-    </footer>
   </main>
   <aside class="right sidebar">
     {{if .GraphOn}}
@@ -214,6 +211,9 @@
     </div>
     {{end}}
   </aside>
+  <footer>
+    {{.Footer}}
+  </footer>
 </div>
 </div>
 {{if .GraphOn}}<script src="{{.StaticURL}}d3.min.js"></script>{{end}}

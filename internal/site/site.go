@@ -8,7 +8,6 @@ import (
 	"runtime"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"golang.org/x/text/unicode/norm"
@@ -241,26 +240,17 @@ func (s *Site) parseMarkdownFiles(mdFiles []vault.File) {
 	docs := make([]*ofm.Doc, len(mdFiles))
 	warns := make([]string, len(mdFiles))
 	parseErrs := make([]error, len(mdFiles))
-	sem := make(chan struct{}, workerCount())
-	var wg sync.WaitGroup
-	for i := range mdFiles {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			f := mdFiles[i]
-			raw, err := os.ReadFile(f.AbsPath)
-			if err != nil {
-				parseErrs[i] = err
-				return
-			}
-			doc, warn := s.Engine.ParseDoc(f.RelPath, raw)
-			docs[i] = doc
-			warns[i] = warn
-		}(i)
-	}
-	wg.Wait()
+	parallelFor(len(mdFiles), func(i int) {
+		f := mdFiles[i]
+		raw, err := os.ReadFile(f.AbsPath)
+		if err != nil {
+			parseErrs[i] = err
+			return
+		}
+		doc, warn := s.Engine.ParseDoc(f.RelPath, raw)
+		docs[i] = doc
+		warns[i] = warn
+	})
 	for i, err := range parseErrs {
 		if err != nil {
 			s.Stats.Warnings = append(s.Stats.Warnings, fmt.Sprintf("read %s: %v", mdFiles[i].RelPath, err))
@@ -298,23 +288,33 @@ func workerCount() int {
 
 func (s *Site) buildIndexes() {
 	for _, doc := range s.AllDocs {
-		relNoExt := strings.TrimSuffix(doc.RelPath, ".md")
-		s.ByRel[doc.RelPath] = doc
-		s.ByPath[normalizeRel(relNoExt)] = append(s.ByPath[normalizeRel(relNoExt)], doc)
-		base := normalizeName(path.Base(relNoExt))
-		s.ByBase[base] = append(s.ByBase[base], doc)
-		for _, a := range doc.Aliases {
-			k := normalizeName(a)
-			if k != "" {
-				s.ByAlias[k] = append(s.ByAlias[k], doc)
-			}
-		}
+		s.indexDoc(doc)
 	}
 	for rel := range s.Assets {
-		s.AssetByPath[normalizeRel(rel)] = rel
-		base := normalizeName(path.Base(rel))
-		s.AssetByBase[base] = append(s.AssetByBase[base], rel)
+		s.indexAsset(rel)
 	}
+}
+
+// indexDoc records a note under its full path, basename and every alias. The
+// lookups are lenient, so several notes may share one key.
+func (s *Site) indexDoc(doc *ofm.Doc) {
+	relNoExt := strings.TrimSuffix(doc.RelPath, ".md")
+	s.ByRel[doc.RelPath] = doc
+	key := normalizeRel(relNoExt)
+	s.ByPath[key] = append(s.ByPath[key], doc)
+	s.ByBase[normalizeName(path.Base(relNoExt))] = append(s.ByBase[normalizeName(path.Base(relNoExt))], doc)
+	for _, a := range doc.Aliases {
+		if k := normalizeName(a); k != "" {
+			s.ByAlias[k] = append(s.ByAlias[k], doc)
+		}
+	}
+}
+
+// indexAsset records an attachment under its full path and basename.
+func (s *Site) indexAsset(rel string) {
+	s.AssetByPath[normalizeRel(rel)] = rel
+	base := normalizeName(path.Base(rel))
+	s.AssetByBase[base] = append(s.AssetByBase[base], rel)
 }
 
 func (s *Site) buildTagIndex() {
@@ -330,12 +330,18 @@ func (s *Site) buildTagIndex() {
 			g.Docs = append(g.Docs, doc)
 		}
 	}
-	keys := make([]string, 0, len(s.Tags))
-	for k := range s.Tags {
+	s.TagOrder = sortedKeys(s.Tags)
+}
+
+// sortedKeys returns the keys of m in ascending order, giving deterministic
+// iteration wherever map order must not leak into the output.
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	s.TagOrder = keys
+	return keys
 }
 
 func (s *Site) buildTree() {
@@ -346,20 +352,10 @@ func (s *Site) buildTree() {
 		segs := strings.Split(noExt, "/")
 		isIndex := doc.Slug == "index" || strings.HasSuffix(doc.Slug, "/index")
 		if isIndex {
-			folderSegs := segs[:len(segs)-1]
-			if len(folderSegs) == 0 {
-				s.RootIndex = doc
-				root.IndexDoc = doc
-				root.Slug = doc.Slug
-				continue
-			}
-			folder := ensureFolder(root, folderSegs)
-			folder.IndexDoc = doc
-			folder.Slug = doc.Slug
+			s.attachFolderIndex(root, segs[:len(segs)-1], doc)
 			continue
 		}
-		parent := ensureFolder(root, segs[:len(segs)-1])
-		parent.Children = append(parent.Children, &TreeNode{
+		s.attachTreeLeaf(root, segs[:len(segs)-1], &TreeNode{
 			Name:    doc.Title,
 			Slug:    doc.Slug,
 			RelPath: doc.RelPath,
@@ -370,8 +366,7 @@ func (s *Site) buildTree() {
 	for _, ep := range s.ExtraPages {
 		noExt := strings.TrimSuffix(ep.RelPath, path.Ext(ep.RelPath))
 		segs := strings.Split(noExt, "/")
-		parent := ensureFolder(root, segs[:len(segs)-1])
-		parent.Children = append(parent.Children, &TreeNode{
+		s.attachTreeLeaf(root, segs[:len(segs)-1], &TreeNode{
 			Name:    ep.Title,
 			Slug:    ep.Slug,
 			RelPath: ep.RelPath,
@@ -380,6 +375,27 @@ func (s *Site) buildTree() {
 		})
 	}
 	sortTree(root)
+}
+
+// attachFolderIndex registers doc as the index note of the folder named by
+// folderSegs. An empty path means the vault root, whose index becomes
+// s.RootIndex.
+func (s *Site) attachFolderIndex(root *TreeNode, folderSegs []string, doc *ofm.Doc) {
+	if len(folderSegs) == 0 {
+		s.RootIndex = doc
+		root.IndexDoc = doc
+		root.Slug = doc.Slug
+		return
+	}
+	folder := ensureFolder(root, folderSegs)
+	folder.IndexDoc = doc
+	folder.Slug = doc.Slug
+}
+
+// attachTreeLeaf adds a page node under the folder named by folderSegs.
+func (s *Site) attachTreeLeaf(root *TreeNode, folderSegs []string, leaf *TreeNode) {
+	parent := ensureFolder(root, folderSegs)
+	parent.Children = append(parent.Children, leaf)
 }
 
 // buildExplorerTree builds the filtered tree used only by the explorer sidebar
@@ -393,17 +409,7 @@ func filterExplorerTree(n *TreeNode, prefix string, show func(string) bool) *Tre
 	out := *n
 	out.Children = nil
 	for _, c := range n.Children {
-		rel := c.RelPath
-		if c.IsFolder {
-			rel = joinFolderPath(prefix, c.Name)
-		} else if rel == "" {
-			switch {
-			case c.Doc != nil:
-				rel = c.Doc.RelPath
-			case c.Extra != nil:
-				rel = c.Extra.RelPath
-			}
-		}
+		rel := explorerRelPath(c, prefix)
 		if rel == "" || !show(rel) {
 			continue
 		}
@@ -423,6 +429,25 @@ func filterExplorerTree(n *TreeNode, prefix string, show func(string) bool) *Tre
 		out.Children = append(out.Children, &cp)
 	}
 	return &out
+}
+
+// explorerRelPath returns the vault-relative path used to test a tree node
+// against the explorer filters. Folder nodes are identified by their path below
+// prefix; leaves fall back to their document path when RelPath is unset.
+func explorerRelPath(c *TreeNode, prefix string) string {
+	if c.IsFolder {
+		return joinFolderPath(prefix, c.Name)
+	}
+	if c.RelPath != "" {
+		return c.RelPath
+	}
+	switch {
+	case c.Doc != nil:
+		return c.Doc.RelPath
+	case c.Extra != nil:
+		return c.Extra.RelPath
+	}
+	return ""
 }
 
 func ensureFolder(root *TreeNode, segs []string) *TreeNode {

@@ -14,7 +14,7 @@ import (
 
 // evalBaseFilters evaluates a YAML filter value: a boolean expression string,
 // a bool, a list (implicit AND) or a map with and/or/not keys. Unknown map keys
-// fail closed.
+// and unsupported value types fail closed.
 func evalBaseFilters(f any, ctx *baseCtx) bool {
 	switch x := f.(type) {
 	case nil:
@@ -56,28 +56,27 @@ func baseFilterAny(list []any, ctx *baseCtx) bool {
 	return false
 }
 
+// baseFilterListOrSingle applies list to a list value and evaluates any other
+// value as a single filter.
+func baseFilterListOrSingle(v any, ctx *baseCtx, list func([]any, *baseCtx) bool) bool {
+	if items, isList := v.([]any); isList {
+		return list(items, ctx)
+	}
+	return evalBaseFilters(v, ctx)
+}
+
+// baseFilterMap combines every key with implicit AND. "not" on a list means
+// "none of the items match", not "the AND of the items is false".
 func baseFilterMap(m map[string]any, ctx *baseCtx) bool {
 	for k, v := range m {
 		var ok bool
 		switch strings.ToLower(k) {
 		case "and":
-			if list, isList := v.([]any); isList {
-				ok = baseFilterAll(list, ctx)
-			} else {
-				ok = evalBaseFilters(v, ctx)
-			}
+			ok = baseFilterListOrSingle(v, ctx, baseFilterAll)
 		case "or":
-			list, isList := v.([]any)
-			if !isList {
-				list = []any{v}
-			}
-			ok = baseFilterAny(list, ctx)
+			ok = baseFilterListOrSingle(v, ctx, baseFilterAny)
 		case "not":
-			if list, isList := v.([]any); isList {
-				ok = !baseFilterAny(list, ctx)
-			} else {
-				ok = !evalBaseFilters(v, ctx)
-			}
+			ok = !baseFilterListOrSingle(v, ctx, baseFilterAny)
 		default:
 			// unknown key: fail closed
 			return false

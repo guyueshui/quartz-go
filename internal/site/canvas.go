@@ -11,6 +11,10 @@ import (
 
 type canvasColorValue string
 
+// UnmarshalJSON accepts the three forms Obsidian writes for a color: a numeric
+// preset token (1..6), its quoted string form, a CSS color string, or null.
+// Anything that is not valid JSON for a string is kept verbatim with quotes
+// trimmed; canvasColor later decides what is actually a color.
 func (c *canvasColorValue) UnmarshalJSON(b []byte) error {
 	s := strings.TrimSpace(string(b))
 	if s == "null" {
@@ -69,7 +73,8 @@ func decodeCanvas(raw []byte) (*canvasFile, error) {
 	return &cf, nil
 }
 
-// canvasPalette maps Obsidian's numeric color tokens to its preset palette.
+// canvasPalette maps Obsidian's numeric color tokens ("1".."6") to its preset
+// palette. Tokens outside this table and non-# strings render uncolored.
 var canvasPalette = map[string]string{
 	"1": "#fb464c",
 	"2": "#e9973f",
@@ -79,7 +84,9 @@ var canvasPalette = map[string]string{
 	"6": "#a882ff",
 }
 
-// canvasColor maps Obsidian's numeric color tokens to its preset palette.
+// canvasColor resolves a stored color value: a raw "#rrggbb" passes through,
+// a numeric token is looked up in canvasPalette, and anything else (including
+// a named color Obsidian may store) resolves to "".
 func canvasColor(c canvasColorValue) string {
 	s := strings.TrimSpace(string(c))
 	if s == "" {

@@ -1,0 +1,102 @@
+html {
+  scroll-behavior: smooth;
+  -webkit-text-size-adjust: none;
+  text-size-adjust: none;
+  width: 100vw;
+  overflow-x: hidden;
+}
+@media (max-width: 800px) {
+  /* The sticky top bar is measured by qg-ui.js into --qg-topbar-h so heading
+     anchors are not covered by it. */
+  html { scroll-padding-top: calc(var(--qg-topbar-h, 3.5rem) + 0.5rem); }
+}
+
+body {
+  margin: 0;
+  box-sizing: border-box;
+  background-color: var(--light);
+  font-family: var(--bodyFont);
+  color: var(--darkgray);
+}
+
+/* Modal overlays lock the root scroller rather than <body>: a body overflow
+   lock makes the body the scroll container and drags the mobile sticky top
+   bar off-screen. */
+html.search-open { overflow: hidden; }
+html.global-graph-open { overflow: hidden; }
+/* Keep the scrollbar gutter reserved: locking scroll for a modal dialog or
+   the mobile Explorer would otherwise shift the centered layout sideways. */
+html { scrollbar-gutter: stable; }
+
+.text-highlight {
+  background-color: var(--textHighlight);
+  border-radius: 5px;
+  padding: 0 0.1rem;
+}
+::selection {
+  background: color-mix(in srgb, var(--tertiary) 60%, transparent);
+  color: var(--darkgray);
+}
+
+p, ul, text, a, tr, td, li, ol, .katex, .math {
+  color: var(--darkgray);
+  overflow-wrap: break-word;
+  text-wrap: pretty;
+}
+
+strong { font-weight: 600; }
+
+/* ---------- links (the Quartz internal/external distinction) ---------- */
+a {
+  font-weight: 600;
+  text-decoration: none;
+  transition: color 0.2s ease;
+  color: var(--secondary);
+}
+a:hover { color: var(--tertiary); }
+
+a.internal {
+  text-decoration: none;
+  background-color: var(--highlight);
+  padding: 0 0.1rem;
+  border-radius: 5px;
+  line-height: 1.4rem;
+}
+a.internal.broken {
+  color: var(--secondary);
+  opacity: 0.5;
+  transition: opacity 0.2s ease;
+}
+a.internal.broken:hover { opacity: 0.8; }
+a.internal:has(> img) {
+  background-color: transparent;
+  border-radius: 0;
+  padding: 0;
+}
+a.internal.tag-link::before,
+span.internal.tag-link::before { content: "#"; }
+/* Tags mix Latin and CJK text; render them in a monospace family so both
+   align to a fixed width. Defaults to the code font; override $tagFont in
+   custom.scss to give tags their own family. Covers inline tags, tag
+   listings, tag index links, note properties and Base tag cells. */
+.tag-link { font-family: var(--tagFont, var(--codeFont)); }
+
+a.external .external-icon {
+  height: 1ex;
+  margin: 0 0.15em;
+}
+a.external .external-icon > path { fill: var(--dark); }
+
+.flex-component { display: flex; }
+
+.desktop-only { display: contents; }
+.desktop-only.flex-component { display: flex; }
+@media (max-width: 800px) {
+  .desktop-only, .desktop-only.flex-component { display: none; }
+}
+.mobile-only, .mobile-only.flex-component { display: none; }
+@media (max-width: 800px) {
+  .mobile-only { display: contents; }
+  .mobile-only.flex-component { display: flex; }
+}
+

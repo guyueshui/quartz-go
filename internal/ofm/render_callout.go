@@ -30,10 +30,7 @@ func (r *nodeRenderer) renderBlockquote(w util.BufWriter, src []byte, node ast.N
 	}
 	fold, _ := attrString(node, "data-callout-fold")
 	if entering {
-		label := "Toggle callout"
-		if r.zh() {
-			label = "折叠或展开标注"
-		}
+		label := r.localize("折叠或展开标注", "Toggle callout")
 		writeCalloutOpen(w, typ, fold, title, label)
 	} else {
 		w.WriteString("</div>\n</div>\n")

@@ -110,11 +110,7 @@
     position();
     util.fetchHints(url).then(function (html) {
       if (previewLink !== link) return;
-      inner.innerHTML = html;
-      util.prefixIDs(inner, 'popover-internal-');
-      util.prefixAnchors(inner, 'popover-internal-');
-      util.rebaseURLs(inner, url);
-      if (QG.ui) QG.ui.wrapTables(inner);
+      renderFragment(inner, html, url);
       position();
       QG.media.renderMath(inner);
       QG.media.renderMermaid(inner);
@@ -158,6 +154,17 @@
     if (previewTimer) { clearTimeout(previewTimer); previewTimer = null; }
     previewLink = null;
     scheduleHide(200);
+  }
+
+  // Popover fragments reuse the shared preview pipeline: rendered content is
+  // self-contained (rebased URLs, prefixed ids/anchors) before math and
+  // diagrams are rendered inside it.
+  function renderFragment(inner, html, url) {
+    inner.innerHTML = html;
+    util.prefixIDs(inner, 'popover-internal-');
+    util.prefixAnchors(inner, 'popover-internal-');
+    util.rebaseURLs(inner, url);
+    if (QG.ui) QG.ui.wrapTables(inner);
   }
 
   function init() {

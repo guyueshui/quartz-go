@@ -10,6 +10,10 @@
   var QG = window.__qg || (window.__qg = {});
   var util = QG.util;
 
+  function each(list, fn) {
+    for (var i = 0; i < list.length; i++) fn(list[i], i);
+  }
+
   // ------------------------------------------------------------- KaTeX
   var katexPromise = null;
 
@@ -31,9 +35,8 @@
     if (!nodes.length) return;
     ensureKatex().then(function () {
       if (!window.katex) return;
-      for (var i = 0; i < nodes.length; i++) {
-        var el = nodes[i];
-        if (el.dataset.rendered === '1' || !el.isConnected) continue;
+      each(nodes, function (el) {
+        if (el.dataset.rendered === '1' || !el.isConnected) return;
         var tex = el.textContent;
         try {
           window.katex.render(tex, el, {
@@ -42,7 +45,7 @@
           });
           el.dataset.rendered = '1';
         } catch (e) {}
-      }
+      });
     });
   }
 
@@ -61,7 +64,7 @@
   }
 
   function release(list) {
-    for (var i = 0; i < list.length; i++) mermaidPending.delete(list[i]);
+    each(list, function (node) { mermaidPending.delete(node); });
   }
 
   // Mermaid derives several internal element ids from its own counter; giving
@@ -84,40 +87,37 @@
   }
 
   function collect(scope) {
-    var nodes = (scope || document).querySelectorAll('.mermaid');
     var list = [];
-    for (var i = 0; i < nodes.length; i++) {
-      var n = nodes[i];
-      if (!n.isConnected) continue;
+    each((scope || document).querySelectorAll('.mermaid'), function (n) {
+      if (!n.isConnected) return;
       // Mermaid puts class="mermaid" on its rendered <svg> too (including
       // the root <svg>, whose ownerSVGElement is null); never treat that
       // output as a diagram source again.
-      if (isSVGNode(n)) continue;
-      if (n.hasAttribute('data-processed') || mermaidPending.has(n)) continue;
+      if (isSVGNode(n)) return;
+      if (n.hasAttribute('data-processed') || mermaidPending.has(n)) return;
       ensureMermaidID(n);
       mermaidPending.add(n);
       list.push(n);
-    }
+    });
     return list;
   }
 
   function execute(list) {
     // Cache the source before Mermaid replaces the node content with an <svg>;
     // theme switches restore this text and render again.
-    for (var i = 0; i < list.length; i++) {
-      if (list[i].__qgMermaidSource == null) list[i].__qgMermaidSource = list[i].textContent;
-    }
+    each(list, function (node) {
+      if (node.__qgMermaidSource == null) node.__qgMermaidSource = node.textContent;
+    });
     try {
       // Mermaid restarts its internal `mermaid-N` numbering for every run, so
       // a second run (preview, then main page) would reuse ids already present
       // in the document. deterministicIDs with a seed whose *length* is the
       // next free index keeps each generated svg id unique.
       var next = 0;
-      var existing = document.querySelectorAll('[id^="mermaid-"]');
-      for (var x = 0; x < existing.length; x++) {
-        var m = /^mermaid-(\d+)$/.exec(existing[x].id);
+      each(document.querySelectorAll('[id^="mermaid-"]'), function (el) {
+        var m = /^mermaid-(\d+)$/.exec(el.id);
         if (m) next = Math.max(next, parseInt(m[1], 10) + 1);
-      }
+      });
       window.mermaid.initialize({
         startOnLoad: false,
         theme: QG.theme.current() === 'dark' ? 'dark' : 'default',
@@ -153,13 +153,13 @@
   var LOAD_GUARD = 'qg-loading';
 
   function guard(list) {
-    for (var i = 0; i < list.length; i++) list[i].setAttribute('data-processed', LOAD_GUARD);
+    each(list, function (node) { node.setAttribute('data-processed', LOAD_GUARD); });
   }
 
   function unguard(list) {
-    for (var i = 0; i < list.length; i++) {
-      if (list[i].getAttribute('data-processed') === LOAD_GUARD) list[i].removeAttribute('data-processed');
-    }
+    each(list, function (node) {
+      if (node.getAttribute('data-processed') === LOAD_GUARD) node.removeAttribute('data-processed');
+    });
   }
 
   function renderMermaid(scope) {
@@ -170,11 +170,8 @@
     loadMermaid().then(function () {
       if (!window.mermaid) { unguard(list); release(list); return; }
       unguard(list);
-      var connected = [];
-      for (var i = 0; i < list.length; i++) {
-        if (list[i].isConnected) connected.push(list[i]);
-      }
-      release(list.filter(function (n) { return connected.indexOf(n) < 0; }));
+      var connected = list.filter(function (node) { return node.isConnected; });
+      release(list.filter(function (node) { return connected.indexOf(node) < 0; }));
       if (connected.length) execute(connected);
     });
   }
@@ -182,16 +179,14 @@
   // Restores the Mermaid source and renders every diagram again, e.g. after a
   // light/dark switch.
   function rerenderMermaid() {
-    var nodes = document.querySelectorAll('.mermaid');
     var any = false;
-    for (var i = 0; i < nodes.length; i++) {
-      var n = nodes[i];
-      if (isSVGNode(n)) continue;
-      if (mermaidPending.has(n) || n.__qgMermaidSource == null) continue;
+    each(document.querySelectorAll('.mermaid'), function (n) {
+      if (isSVGNode(n)) return;
+      if (mermaidPending.has(n) || n.__qgMermaidSource == null) return;
       n.textContent = n.__qgMermaidSource;
       n.removeAttribute('data-processed');
       any = true;
-    }
+    });
     if (any) renderMermaid(document);
   }
 

@@ -72,7 +72,7 @@ func (e *Engine) goldmarkOptions(opts Options) []goldmark.Option {
 			renderer.WithNodeRenderers(util.Prioritized(e.nr, 500)),
 		),
 	}
-	if opts.RawHTML != "escape" {
+	if rawHTMLAllowed(opts) {
 		mdOpts = append(mdOpts, goldmark.WithRendererOptions(html.WithUnsafe()))
 	}
 	if !opts.StrictLineBreaks {
@@ -85,6 +85,9 @@ func (e *Engine) Parse(body []byte) ast.Node {
 	return e.md.Parser().Parse(text.NewReader(body))
 }
 
+// render renders without touching the top-level render state (no id prefixing
+// or de-duplication). It is what nested transclusion renders use; callers must
+// hold renderMu.
 func (e *Engine) render(w io.Writer, source []byte, node ast.Node) error {
 	return e.md.Renderer().Render(w, source, node)
 }
@@ -111,7 +114,10 @@ func (e *Engine) renderTop(w io.Writer, source []byte, node ast.Node, pageSlug s
 	return err
 }
 
-// renderTopToBytesWithSession is renderTop inside an explicit RenderSession.
+// renderTopToBytesWithSession is the per-fragment variant used with a
+// RenderSession. Unlike renderTop (which only de-duplicates when a
+// transclusion was expanded), every session fragment runs through the shared
+// seen-index set, so ids stay unique across the whole page.
 // The session's counter and rendered-page state outlive one top-level call so a
 // page assembled from several rendered fragments (Canvas nodes) shares one
 // transclusion sequence and id namespace. The caller must hold renderMu.
@@ -162,7 +168,42 @@ func (s *RenderSession) hasIDPrefix(prefix string) bool {
 	return false
 }
 
-// RenderToBytes renders one fragment inside this page namespace.
+// renderSessionTop is the shared entry point for every session-scoped render:
+// it creates a namespace when none is given and lays the optional ```base hook
+// over the renderer for the duration of the call.
+func (e *Engine) renderSessionTop(sess *RenderSession, pageSlug string, source []byte, node ast.Node, hook func(source string) string) ([]byte, error) {
+	e.renderMu.Lock()
+	defer e.renderMu.Unlock()
+	if sess == nil {
+		sess = NewRenderSession()
+	}
+	return e.withBaseHook(hook, func() ([]byte, error) {
+		return e.renderTopToBytesWithSession(sess, pageSlug, source, node)
+	})
+}
+
+// renderPageTop is the shared entry point for every page-scoped render without
+// a session; pageSlug "" means "no page context".
+func (e *Engine) renderPageTop(pageSlug string, source []byte, node ast.Node, hook func(source string) string) ([]byte, error) {
+	e.renderMu.Lock()
+	defer e.renderMu.Unlock()
+	return e.withBaseHook(hook, func() ([]byte, error) {
+		return e.renderTopToBytes(source, node, pageSlug)
+	})
+}
+
+// withBaseHook installs hook on the shared renderer for the duration of fn and
+// restores the previous hook afterwards (including on error). The caller must
+// hold renderMu, which is what makes mutating the shared nodeRenderer's hook
+// field safe.
+func (e *Engine) withBaseHook(hook func(source string) string, fn func() ([]byte, error)) ([]byte, error) {
+	old := e.nr.baseHook
+	e.nr.baseHook = hook
+	defer func() { e.nr.baseHook = old }()
+	return fn()
+}
+
+// RenderToBytesInSession renders one fragment inside this page namespace.
 func (e *Engine) RenderToBytesInSession(sess *RenderSession, source []byte, node ast.Node) ([]byte, error) {
 	return e.RenderToBytesWithBaseHookInSession(sess, source, node, nil)
 }
@@ -184,15 +225,7 @@ func (e *Engine) RenderToBytesWithBaseHookInSession(sess *RenderSession, source 
 // RenderToBytesWithBaseHookInSession with the slug of the page the fragment is
 // served on.
 func (e *Engine) RenderToBytesWithBaseHookInSessionOnPage(sess *RenderSession, pageSlug string, source []byte, node ast.Node, hook func(source string) string) ([]byte, error) {
-	e.renderMu.Lock()
-	defer e.renderMu.Unlock()
-	if sess == nil {
-		sess = NewRenderSession()
-	}
-	oldHook := e.nr.baseHook
-	e.nr.baseHook = hook
-	defer func() { e.nr.baseHook = oldHook }()
-	return e.renderTopToBytesWithSession(sess, pageSlug, source, node)
+	return e.renderSessionTop(sess, pageSlug, source, node, hook)
 }
 
 // renderTopToBytes is renderTop with a byte slice result. The caller must hold
@@ -205,6 +238,7 @@ func (e *Engine) renderTopToBytes(source []byte, node ast.Node, pageSlug string)
 	return b.Bytes(), nil
 }
 
+// Render renders an AST to w.
 func (e *Engine) Render(w io.Writer, source []byte, node ast.Node) error {
 	e.renderMu.Lock()
 	defer e.renderMu.Unlock()
@@ -215,41 +249,27 @@ func (e *Engine) Render(w io.Writer, source []byte, node ast.Node) error {
 // code blocks embedded in markdown. The hook receives the block's raw source and
 // returns HTML.
 func (e *Engine) RenderToBytesWithBaseHook(source []byte, node ast.Node, hook func(source string) string) ([]byte, error) {
-	e.renderMu.Lock()
-	defer e.renderMu.Unlock()
-	old := e.nr.baseHook
-	e.nr.baseHook = hook
-	defer func() { e.nr.baseHook = old }()
-	return e.renderTopToBytes(source, node, "")
+	return e.renderPageTop("", source, node, hook)
 }
 
 // RenderToBytes renders an AST subtree.
 func (e *Engine) RenderToBytes(source []byte, node ast.Node) ([]byte, error) {
-	e.renderMu.Lock()
-	defer e.renderMu.Unlock()
-	return e.renderTopToBytes(source, node, "")
+	return e.renderPageTop("", source, node, nil)
 }
 
 // RenderToBytesWithBaseHookOnPage is RenderToBytesWithBaseHook with the slug
 // of the page the fragment is served on.
 func (e *Engine) RenderToBytesWithBaseHookOnPage(pageSlug string, source []byte, node ast.Node, hook func(source string) string) ([]byte, error) {
-	e.renderMu.Lock()
-	defer e.renderMu.Unlock()
-	old := e.nr.baseHook
-	e.nr.baseHook = hook
-	defer func() { e.nr.baseHook = old }()
-	return e.renderTopToBytes(source, node, pageSlug)
+	return e.renderPageTop(pageSlug, source, node, hook)
 }
 
 // RenderToBytesOnPage renders an AST subtree for the page at pageSlug so
 // internal links resolved for another note are rebased to that page.
 func (e *Engine) RenderToBytesOnPage(pageSlug string, source []byte, node ast.Node) ([]byte, error) {
-	e.renderMu.Lock()
-	defer e.renderMu.Unlock()
-	return e.renderTopToBytes(source, node, pageSlug)
+	return e.renderPageTop(pageSlug, source, node, nil)
 }
 
-// RenderFresh parses a small markdown fragment and renders it (used by the server later).
+// RenderFresh parses and renders a small markdown fragment.
 func (e *Engine) RenderFresh(body []byte) ([]byte, error) {
 	doc := e.Parse(body)
 	return e.RenderToBytes(body, doc)

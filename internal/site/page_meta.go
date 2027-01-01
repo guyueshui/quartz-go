@@ -222,7 +222,7 @@ func (s *Site) noteDate(doc *ofm.Doc) (time.Time, bool) {
 	if t, ok := s.GitTimes[doc.RelPath]; ok {
 		return t, true
 	}
-	for _, key := range []string{"modified", "lastmod", "updated", "last-modified", "date", "created", "published", "publishDate"} {
+	for _, key := range frontmatterDateKeys {
 		if v, ok := lookupFrontMatter(doc.FrontMatter, key); ok {
 			if t, ok := frontmatterTime(v); ok {
 				return t, true
@@ -233,6 +233,13 @@ func (s *Site) noteDate(doc *ofm.Doc) (time.Time, bool) {
 		return t, true
 	}
 	return time.Time{}, false
+}
+
+// frontmatterDateKeys lists the date fields checked in order when a note has
+// no git commit time: modification dates first, then creation/publish dates.
+var frontmatterDateKeys = []string{
+	"modified", "lastmod", "updated", "last-modified",
+	"date", "created", "published", "publishDate",
 }
 
 // lookupFrontMatter looks up a frontmatter key, falling back to a
@@ -335,48 +342,58 @@ func (s *Site) properties(pageSlug string, doc *ofm.Doc) []PropertyRow {
 	}
 	keys := make([]string, 0, len(doc.FrontMatter))
 	for k := range doc.FrontMatter {
-		if strings.EqualFold(k, "tags") || strings.EqualFold(k, "tag") || isHiddenProperty(k) {
+		// Tags get their own pinned row above, and reserved keys are consumed
+		// by the renderer, so neither belongs in the sorted property list.
+		if isHiddenProperty(k) {
 			continue
 		}
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		v := doc.FrontMatter[k]
-		switch x := v.(type) {
-		case nil:
-			continue
-		case []any:
-			var plain []string
-			for _, e := range x {
-				str := strings.TrimSpace(fmt.Sprint(e))
-				if str == "" {
-					continue
-				}
-				plain = append(plain, str)
-			}
-			if len(plain) == 0 {
-				continue
-			}
-			if len(plain) <= 8 {
-				rows = append(rows, PropertyRow{Key: k, Kind: "pills", Pills: taglessPills(plain)})
-			} else {
-				rows = append(rows, PropertyRow{Key: k, Kind: "text", Value: strings.Join(plain, ", ")})
-			}
-		case []string:
-			if len(x) == 0 {
-				continue
-			}
-			rows = append(rows, PropertyRow{Key: k, Kind: "pills", Pills: taglessPills(x)})
-		default:
-			str := strings.TrimSpace(fmt.Sprint(x))
-			if str == "" {
-				continue
-			}
-			rows = append(rows, PropertyRow{Key: k, Kind: "text", Value: str})
+		if row, ok := propertyRow(k, doc.FrontMatter[k]); ok {
+			rows = append(rows, row)
 		}
 	}
 	return rows
+}
+
+// maxPillValues is the most list items still rendered as pills; longer lists
+// fall back to a single comma-separated text value.
+const maxPillValues = 8
+
+// propertyRow renders one frontmatter value. ok is false when the value is
+// empty and should not appear in the properties panel.
+func propertyRow(key string, v any) (PropertyRow, bool) {
+	switch x := v.(type) {
+	case nil:
+		return PropertyRow{}, false
+	case []any:
+		var plain []string
+		for _, e := range x {
+			if str := strings.TrimSpace(fmt.Sprint(e)); str != "" {
+				plain = append(plain, str)
+			}
+		}
+		if len(plain) == 0 {
+			return PropertyRow{}, false
+		}
+		if len(plain) <= maxPillValues {
+			return PropertyRow{Key: key, Kind: "pills", Pills: taglessPills(plain)}, true
+		}
+		return PropertyRow{Key: key, Kind: "text", Value: strings.Join(plain, ", ")}, true
+	case []string:
+		if len(x) == 0 {
+			return PropertyRow{}, false
+		}
+		return PropertyRow{Key: key, Kind: "pills", Pills: taglessPills(x)}, true
+	default:
+		str := strings.TrimSpace(fmt.Sprint(x))
+		if str == "" {
+			return PropertyRow{}, false
+		}
+		return PropertyRow{Key: key, Kind: "text", Value: str}, true
+	}
 }
 
 // taglessPills renders a generic list property value as plain pills (not tag

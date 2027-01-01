@@ -97,6 +97,16 @@ func addCommon(fs *flag.FlagSet, c *commonFlags, withOut bool) {
 	}
 }
 
+// commandFlags builds the FlagSet every subcommand parses its arguments with:
+// the shared --config/--vault flags (plus --out when the command writes a
+// site) and a stderr error output.
+func commandFlags(name string, cf *commonFlags, withOut bool) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	addCommon(fs, cf, withOut)
+	return fs
+}
+
 // loadConfig resolves the effective configuration: the config file (if any),
 // then --vault/--out overrides, then defaults, absolute paths, and validation.
 func loadConfig(c *commonFlags) (*config.Config, error) {
@@ -166,12 +176,10 @@ func ensureAbsolute(dst *string, fallback string) error {
 }
 
 func cmdBuild(args []string) error {
-	fs := flag.NewFlagSet("build", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
 	var cf commonFlags
+	fs := commandFlags("build", &cf, true)
 	var profile bool
 	var jsonReport string
-	addCommon(fs, &cf, true)
 	fs.BoolVar(&profile, "profile", false, "print per-phase timings")
 	fs.StringVar(&jsonReport, "json-report", "", "write a build report JSON to this file")
 	if err := fs.Parse(args); err != nil {
@@ -195,11 +203,9 @@ func cmdBuild(args []string) error {
 }
 
 func cmdDoctor(args []string) error {
-	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
 	var cf commonFlags
+	fs := commandFlags("doctor", &cf, false)
 	var jsonReport string
-	addCommon(fs, &cf, false)
 	fs.StringVar(&jsonReport, "json-report", "", "write a build report JSON to this file")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -334,13 +340,11 @@ var watchIgnoredDirs = map[string]struct{}{
 }
 
 func cmdServe(args []string) error {
-	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
 	var cf commonFlags
+	fs := commandFlags("serve", &cf, true)
 	port := 0
 	host := ""
 	noWatch := false
-	addCommon(fs, &cf, true)
 	fs.IntVar(&port, "port", 0, "port (default from config, 8080)")
 	fs.StringVar(&host, "host", "", "listen host (default 127.0.0.1)")
 	fs.BoolVar(&noWatch, "no-watch", false, "do not rebuild on file changes")

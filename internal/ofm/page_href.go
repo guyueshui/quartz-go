@@ -98,18 +98,33 @@ func (m rendererFuncs) Register(kind ast.NodeKind, fn renderer.NodeRendererFunc)
 	m[kind] = fn
 }
 
+// htmlRendererOptions returns the goldmark HTML renderer options selected by
+// opts. Both the markdown renderer (engine.go) and the captured image renderer
+// use these predicates so the two never disagree about raw HTML or line breaks.
+func htmlRendererOptions(opts Options) []ghtml.Option {
+	var out []ghtml.Option
+	if rawHTMLAllowed(opts) {
+		out = append(out, ghtml.WithUnsafe())
+	}
+	if !opts.StrictLineBreaks {
+		out = append(out, ghtml.WithHardWraps())
+	}
+	return out
+}
+
+// rawHTMLAllowed reports whether raw HTML in a note is passed through. Only the
+// exact value "escape" turns it into escaped text; "" (the zero Options) and
+// "allow" both allow it, matching Obsidian.
+func rawHTMLAllowed(opts Options) bool {
+	return opts.RawHTML != "escape"
+}
+
 // captureHTMLImageRenderer returns goldmark's own HTML image renderer configured
 // like the engine. Delegating to it keeps <img> markup (alt text escaping,
 // title, width/height attributes, ...) byte-identical; renderImage only
 // temporarily swaps the destination when the node must be rebased.
 func captureHTMLImageRenderer(opts Options) renderer.NodeRendererFunc {
-	var hOpts []ghtml.Option
-	if opts.RawHTML != "escape" {
-		hOpts = append(hOpts, ghtml.WithUnsafe())
-	}
-	if !opts.StrictLineBreaks {
-		hOpts = append(hOpts, ghtml.WithHardWraps())
-	}
+	hOpts := htmlRendererOptions(opts)
 	funcs := rendererFuncs{}
 	ghtml.NewRenderer(hOpts...).RegisterFuncs(funcs)
 	return funcs[ast.KindImage]
@@ -189,9 +204,6 @@ func rebasePageRelative(val, fromDir, toDir string) (string, bool) {
 		return "", false
 	}
 	joined := path.Clean(strings.TrimSuffix(fromDir, "/") + "/" + pathPart)
-	if pathPart == "/" {
-		joined = "/"
-	}
 	trailing := strings.HasSuffix(pathPart, "/") && !strings.HasSuffix(joined, "/")
 	rel := relSlashPath(toDir, joined)
 	if trailing && !strings.HasSuffix(rel, "/") && rel != "." {

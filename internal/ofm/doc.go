@@ -69,14 +69,9 @@ func collectTags(fm map[string]any, root ast.Node) []string {
 			add(t)
 		}
 	}
-	ast.Walk(root, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
-		if entering {
-			if tag, ok := n.(*Tag); ok {
-				add(tag.Name)
-			}
-		}
-		return ast.WalkContinue, nil
-	})
+	for _, tag := range collectNodes[*Tag](root) {
+		add(tag.Name)
+	}
 	return tags
 }
 
@@ -96,9 +91,7 @@ func collectStructure(doc *Doc, root ast.Node, src []byte) {
 			if s, ok := attrString(x, "id"); ok && strings.HasPrefix(s, "^") {
 				doc.Blocks[strings.TrimPrefix(s, "^")] = n
 			}
-		case *Math:
-			doc.HasMath = true
-		case *MathBlock:
+		case *Math, *MathBlock:
 			doc.HasMath = true
 		case *ast.FencedCodeBlock:
 			if strings.EqualFold(string(x.Language(src)), "mermaid") {
@@ -120,7 +113,8 @@ func resolveTitle(fm map[string]any, relPath string) string {
 	return strings.TrimSuffix(base, path.Ext(base))
 }
 
-// NormalizeTag trims "#" and whitespace from a tag.
+// NormalizeTag removes surrounding whitespace and one leading "#" (with the
+// whitespace between them also trimmed) from a tag.
 func NormalizeTag(t string) string {
 	t = strings.TrimSpace(t)
 	t = strings.TrimPrefix(t, "#")

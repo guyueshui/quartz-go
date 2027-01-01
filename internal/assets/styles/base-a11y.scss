@@ -1,0 +1,77 @@
+/* ---------- a11y: keyboard focus and preview anchors ---------- */
+/* The search input is the primary control of the search dialog: keyboard
+   users need a visible focus ring even though the field is styled flush. */
+.search .search-prompt > input:focus-visible {
+  outline: 2px solid var(--secondary);
+  outline-offset: 2px;
+  border-color: var(--secondary);
+}
+.search > .search-button:focus-visible,
+.darkmode:focus-visible,
+.readermode:focus-visible,
+.explorer-toggle:focus-visible,
+.toc-header:focus-visible,
+.clipboard-button:focus-visible,
+.folder-icon:focus-visible {
+  outline: 2px solid var(--secondary);
+  outline-offset: 2px;
+}
+.search .search-layout > .results-container .result-card:focus-visible {
+  outline: 2px solid var(--secondary);
+  outline-offset: -2px;
+}
+/* No-results block is a status message, not a link. */
+.search .search-layout > .results-container .result-card.no-match { cursor: default; }
+
+/* Flash the anchor target after an in-preview footnote jump. */
+.qg-anchor-target {
+  animation: qg-anchor-flash 1.4s ease-out;
+  border-radius: 4px;
+}
+@keyframes qg-anchor-flash {
+  0% { background-color: color-mix(in srgb, var(--tertiary) 55%, transparent); }
+  100% { background-color: transparent; }
+}
+/* Footnote anchors get focus after an in-preview jump; keep the ring subtle. */
+.popover-inner [id]:focus,
+.search-preview [id]:focus,
+.qg-anchor-target:focus { outline: 2px solid var(--tertiary); outline-offset: 2px; }
+
+/* Diagrams embedded in popovers / search previews must not overflow. */
+.popover .mermaid,
+.search-preview .mermaid { max-width: 100%; overflow-x: auto; }
+.popover .mermaid svg,
+.search-preview .mermaid svg { max-width: 100%; height: auto; }
+
+/* ---------- explorer overlay scroll lock (mobile) ---------- */
+/* Lock the root scroller, not <body>: a body overflow hidden turns the body
+   into the scroll container and drags the sticky top bar off-screen. */
+html.explorer-open { overflow: hidden; }
+
+/* ---------- transient status toast (clipboard failures etc.) ---------- */
+.qg-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 1.5rem;
+  transform: translate(-50%, 0.75rem);
+  z-index: 1100;
+  width: fit-content;
+  max-width: 90vw;
+  padding: 0.6rem 1rem;
+  border-radius: 6px;
+  border: 1px solid var(--lightgray);
+  background: var(--light);
+  color: var(--dark);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+  font-size: 0.9rem;
+  line-height: 1.4;
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+  transition: opacity 0.2s ease, transform 0.2s ease, visibility 0.2s ease;
+}
+.qg-toast.qg-toast-visible {
+  opacity: 1;
+  transform: translate(-50%, 0);
+  visibility: visible;
+}

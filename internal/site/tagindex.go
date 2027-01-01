@@ -2,7 +2,6 @@ package site
 
 import (
 	stdhtml "html"
-	"html/template"
 	"strings"
 
 	"github.com/yychi/quartz-go/internal/slug"
@@ -21,17 +20,9 @@ func (s *Site) tagIndexPageData() *PageData {
 			return nil
 		}
 	}
-	ui := s.ui()
-	title := ui.TagIndex
-	data := s.makePageData(tagIndexSlug, title, "", nil)
-	data.Layout = layoutListing
-	data.Listing = template.HTML(s.tagIndexHTML())
-	data.ArticleTitle = title
-	data.Breadcrumbs = []CrumbView{
-		{Name: ui.Home, Href: slug.PageHref(tagIndexSlug, "index")},
-		{Name: title, Last: true},
-	}
-	return data
+	title := s.ui().TagIndex
+	data := s.listingPageData(tagIndexSlug, title, s.tagIndexHTML())
+	return s.withPageTitle(data, title)
 }
 
 // tagIndexHTML lists every tag with its note count and the notes carrying it.

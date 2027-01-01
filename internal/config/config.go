@@ -263,11 +263,8 @@ func (g Graph) ShowTagsOn() bool { return g.ShowTags == nil || *g.ShowTags }
 // ShouldPublish evaluates path globs then frontmatter rules.
 // Order: include globs (whitelist) -> exclude globs -> frontmatter rules (first match) -> default.
 func (p Publish) ShouldPublish(rel string, fm map[string]any) bool {
-	rel = strings.TrimPrefix(path.Clean(rel), "./")
-	if len(p.Include) > 0 && !matchAny(p.Include, rel) {
-		return false
-	}
-	if matchAny(p.Exclude, rel) {
+	rel = cleanRel(rel)
+	if !allowedByGlobs(p.Include, p.Exclude, rel) {
 		return false
 	}
 	for _, r := range p.Rules {
@@ -281,11 +278,21 @@ func (p Publish) ShouldPublish(rel string, fm map[string]any) bool {
 // ShouldShow reports whether a vault-relative path (a note/extra page path or a
 // folder directory path) should appear in the explorer sidebar.
 func (e Explorer) ShouldShow(rel string) bool {
-	rel = strings.TrimPrefix(path.Clean(rel), "./")
-	if len(e.Include) > 0 && !matchAny(e.Include, rel) {
+	return allowedByGlobs(e.Include, e.Exclude, cleanRel(rel))
+}
+
+// cleanRel normalizes a vault-relative path for glob matching.
+func cleanRel(rel string) string {
+	return strings.TrimPrefix(path.Clean(rel), "./")
+}
+
+// allowedByGlobs applies the shared include/exclude convention: a non-empty
+// include list is a whitelist, and any exclude match rejects the path.
+func allowedByGlobs(include, exclude []string, rel string) bool {
+	if len(include) > 0 && !matchAny(include, rel) {
 		return false
 	}
-	return !matchAny(e.Exclude, rel)
+	return !matchAny(exclude, rel)
 }
 
 func matchAny(patterns []string, rel string) bool {

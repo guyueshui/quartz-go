@@ -1,0 +1,50 @@
+/* ---------- dark / reader mode buttons ---------- */
+.darkmode, .readermode {
+  cursor: pointer;
+  width: 20px;
+  height: 32px;
+  background: transparent;
+  border: none;
+  flex-shrink: 0;
+  margin: 0;
+  padding: 0;
+  position: relative;
+}
+.darkmode svg {
+  width: 20px;
+  height: 20px;
+  fill: var(--darkgray);
+  transition: opacity 0.1s;
+  position: absolute;
+  top: calc(50% - 10px);
+  left: 0;
+}
+.readermode svg {
+  width: 20px;
+  height: 20px;
+  fill: var(--darkgray);
+  stroke: var(--darkgray);
+  transition: opacity 0.1s;
+  position: absolute;
+  top: calc(50% - 10px);
+  left: 0;
+}
+:root[saved-theme="dark"] .darkmode > .dayIcon { display: none; }
+:root[saved-theme="dark"] .darkmode > .nightIcon,
+:root .darkmode > .dayIcon { display: inline; }
+:root .darkmode > .nightIcon { display: none; }
+:root[reader-mode="on"] .sidebar.left,
+:root[reader-mode="on"] .sidebar.right { opacity: 0; transition: opacity 0.2s; }
+/* Hidden sidebars are inert and revealed by pointer position (qg-theme.js),
+   because an inert element receives no :hover. */
+:root[reader-mode="on"] .sidebar.left.qg-reveal,
+:root[reader-mode="on"] .sidebar.right.qg-reveal { opacity: 1; }
+@media (max-width: 800px) {
+  /* On mobile the left sidebar is the top bar holding search, theme and
+     reader-mode controls; hiding it in reader mode traps the user. */
+  :root[reader-mode="on"] .sidebar.left { opacity: 1; }
+  /* The right sidebar stacks below the article on narrow screens; hiding it
+     with opacity alone leaves an empty block before the footer. */
+  :root[reader-mode="on"] .sidebar.right { display: none; }
+}
+

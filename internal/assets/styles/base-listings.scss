@@ -1,0 +1,35 @@
+/* ---------- page listings / tags ---------- */
+ul.section-ul { list-style: none; margin-top: 2em; padding-left: 0; }
+li.section-li { margin-bottom: 1em; }
+li.section-li > .section {
+  display: grid;
+  grid-template-columns: fit-content(8em) 3fr 1fr;
+}
+.section h2, .section h3 { margin: 0; font-size: 1.12rem; }
+li.section-li > .section > .desc > h2 > a,
+li.section-li > .section > .desc > h3 > a { background-color: transparent; }
+li.section-li > .section .meta { margin: 0 1em 0 0; opacity: 0.6; }
+.section > .tags { margin: 0; }
+.tags {
+  list-style: none;
+  display: flex;
+  padding-left: 0;
+  gap: 0.4rem;
+  margin: 1rem 0;
+  flex-wrap: wrap;
+}
+.tags > li { display: inline-block; white-space: nowrap; margin: 0; overflow-wrap: normal; }
+a.internal.tag-link,
+li.section-li a.tag-link {
+  border-radius: 8px;
+  background-color: var(--highlight);
+  padding: 0.2rem 0.4rem;
+  margin: 0 0.1rem;
+}
+li.section-li a.tag-link { font-weight: 400; font-size: 0.85em; line-height: 1.4rem; }
+/* tags/index: each tag group is an h2 carrying its tag link + item count. */
+.tag-index-count { color: var(--gray); font-size: 0.85rem; font-weight: 400; white-space: nowrap; }
+@media (max-width: 600px) {
+  li.section-li > .section > .tags { display: none; }
+  li.section-li > .section { grid-template-columns: fit-content(8em) 1fr; }
+}

@@ -1,0 +1,104 @@
+/* ---------- graph ---------- */
+.graph { display: flex; flex-direction: column; min-height: 0; }
+.graph > h3 { font-size: 1rem; margin: 0; }
+.graph > .graph-outer {
+  border-radius: 5px;
+  border: 1px solid var(--lightgray);
+  box-sizing: border-box;
+  height: 250px;
+  margin: 0.5em 0;
+  position: relative;
+  overflow: hidden;
+}
+.graph > .graph-outer > .global-graph-icon {
+  cursor: pointer;
+  background: none;
+  border: none;
+  color: var(--dark);
+  opacity: 0.5;
+  width: 24px;
+  height: 24px;
+  position: absolute;
+  padding: 0.2rem;
+  margin: 0.3rem;
+  top: 0;
+  right: 0;
+  border-radius: 4px;
+  background-color: transparent;
+  transition: background-color 0.5s ease;
+}
+.graph > .graph-outer > .global-graph-icon:hover { background-color: var(--lightgray); }
+.global-graph-outer {
+  position: fixed;
+  z-index: 9999;
+  left: 0;
+  top: 0;
+  width: 100vw;
+  height: 100%;
+  backdrop-filter: blur(4px);
+  background: color-mix(in srgb, var(--light) 55%, transparent);
+  display: none;
+  overflow: hidden;
+}
+.global-graph-outer.active { display: block; }
+.global-graph-close {
+  position: absolute;
+  top: 1rem;
+  right: 1rem;
+  z-index: 1;
+  width: 2.5rem;
+  height: 2.5rem;
+  font-size: 1.5rem;
+  line-height: 1;
+  color: var(--darkgray);
+  background-color: var(--light);
+  border: 1px solid var(--lightgray);
+  border-radius: 5px;
+  cursor: pointer;
+}
+.global-graph-close:hover { color: var(--tertiary); }
+.global-graph-close:focus-visible { outline: 2px solid var(--secondary); outline-offset: 2px; }
+.global-graph-outer > .global-graph-container {
+  border: 1px solid var(--lightgray);
+  background-color: var(--light);
+  border-radius: 5px;
+  box-sizing: border-box;
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  height: 80vh;
+  width: 80vw;
+}
+@media (max-width: 1200px) {
+  .global-graph-outer > .global-graph-container { width: 90%; }
+}
+.graph-container { position: relative; width: 100%; height: 100%; }
+.graph-canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+.graph-controls {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.graph-controls button {
+  width: 26px;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--lightgray);
+  border-radius: 4px;
+  background-color: color-mix(in srgb, var(--light) 85%, transparent);
+  color: var(--darkgray);
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.graph-controls button:hover { background-color: var(--lightgray); }
+.graph-controls button:focus-visible { outline: 2px solid var(--secondary); outline-offset: 1px; }
+

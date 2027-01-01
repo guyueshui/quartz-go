@@ -73,6 +73,46 @@
     window.scrollTo(0, 0);
   }
 
+  // Page-scoped overlay state must not survive a swap: lift the Explorer
+  // scroll lock, stop graph simulations and drop the global graph modal's
+  // inert/scroll lock and focus before the old DOM is replaced.
+  function teardownPageState(curRoot) {
+    QG.preview.hide();
+    QG.search.close();
+    // The mobile Explorer overlay is page-scoped; never carry its scroll
+    // lock onto the next page.
+    document.documentElement.classList.remove('explorer-open');
+    // The global graph modal is page-scoped too: stop its views, lift the
+    // page-level inert/scroll lock and drop focus before its DOM goes away.
+    if (QG.graph && QG.graph.stopAll) QG.graph.stopAll();
+    var active = document.activeElement;
+    if (active && active.closest && active.closest('.global-graph-outer') &&
+        typeof active.blur === 'function') active.blur();
+    // The global graph overlay is reparented to <body>; remove leftovers.
+    var stray = document.querySelectorAll('body > .global-graph-outer');
+    for (var so = 0; so < stray.length; so++) stray[so].remove();
+    if (curRoot) curRoot.removeAttribute('inert');
+    document.documentElement.classList.remove('global-graph-open');
+  }
+
+  // Body data-* attributes drive baseStatic/baseRoot/isSPA and the graph and
+  // search availability, so copy the incoming page's values.
+  var BODY_DATA_KEYS = ['slug', 'static', 'root', 'spa', 'graph', 'search'];
+
+  function syncBodyData(parsed) {
+    BODY_DATA_KEYS.forEach(function (key) {
+      if (parsed.body.dataset[key] !== undefined) document.body.dataset[key] = parsed.body.dataset[key];
+    });
+  }
+
+  function swapDocument(parsed, curRoot, newRoot, url) {
+    curRoot.replaceWith(document.importNode(newRoot, true));
+    document.title = parsed.title;
+    syncBase(parsed);
+    syncIcon(parsed, url.href);
+    syncBodyData(parsed);
+  }
+
   function navigate(href, push) {
     var url;
     // Resolve against the document base: on a deep 404 path the links are
@@ -91,30 +131,8 @@
         var curRoot = document.getElementById('quartz-root');
         if (!newRoot || !curRoot) throw new Error('no quartz-root');
 
-        QG.preview.hide();
-        QG.search.close();
-        // The mobile Explorer overlay is page-scoped; never carry its scroll
-        // lock onto the next page.
-        document.body.classList.remove('explorer-open');
-        // The global graph modal is page-scoped too: stop its views, lift the
-        // page-level inert/scroll lock and drop focus before its DOM goes away.
-        if (QG.graph && QG.graph.stopAll) QG.graph.stopAll();
-        var active = document.activeElement;
-        if (active && active.closest && active.closest('.global-graph-outer') &&
-            typeof active.blur === 'function') active.blur();
-        // The global graph overlay is reparented to <body>; remove leftovers.
-        var stray = document.querySelectorAll('body > .global-graph-outer');
-        for (var so = 0; so < stray.length; so++) stray[so].remove();
-        if (curRoot) curRoot.removeAttribute('inert');
-        document.documentElement.classList.remove('global-graph-open');
-
-        curRoot.replaceWith(document.importNode(newRoot, true));
-        document.title = parsed.title;
-        syncBase(parsed);
-        syncIcon(parsed, url.href);
-        ['slug', 'static', 'root', 'spa', 'graph', 'search'].forEach(function (key) {
-          if (parsed.body.dataset[key] !== undefined) document.body.dataset[key] = parsed.body.dataset[key];
-        });
+        teardownPageState(curRoot);
+        swapDocument(parsed, curRoot, newRoot, url);
         currentPage = url.pathname + url.search;
         if (push) history.pushState({}, '', url.pathname + url.search + url.hash);
         if (afterNav) afterNav();

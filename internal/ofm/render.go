@@ -112,13 +112,8 @@ func classList(n ast.Node) []string {
 	if !ok {
 		return nil
 	}
-	switch x := v.(type) {
-	case []byte:
-		return strings.Fields(string(x))
-	case string:
-		return strings.Fields(x)
-	}
-	return nil
+	s, _ := attrValueString(v)
+	return strings.Fields(s)
 }
 
 func withClasses(existing []string, add ...string) []string {
@@ -150,6 +145,12 @@ func attrString(n ast.Node, name string) (string, bool) {
 	if !ok {
 		return "", false
 	}
+	return attrValueString(v)
+}
+
+// attrValueString converts an attribute value to a string. goldmark stores
+// values as either []byte or string depending on how they were set.
+func attrValueString(v any) (string, bool) {
 	switch x := v.(type) {
 	case []byte:
 		return string(x), true
@@ -262,33 +263,32 @@ func (r *nodeRenderer) renderWikiLink(w util.BufWriter, src []byte, node ast.Nod
 	if n.TargetDoc != nil && n.TargetDoc.Title != wikiDisplay(n) {
 		classes = append(classes, "alias")
 	}
-	fmt.Fprintf(w, `<a class="%s" href="%s">%s</a>`,
-		strings.Join(classes, " "), stdhtml.EscapeString(r.href(n, n.Href)), stdhtml.EscapeString(wikiDisplay(n)))
+	writeInternalAnchor(w, strings.Join(classes, " "), r.href(n, n.Href), wikiDisplay(n))
 	return ast.WalkSkipChildren, nil
+}
+
+// writeInternalAnchor writes an internal link anchor. classes is the full
+// space-separated class list, href and label are escaped here.
+func writeInternalAnchor(w util.BufWriter, classes, href, label string) {
+	fmt.Fprintf(w, `<a class="%s" href="%s">%s</a>`,
+		classes, stdhtml.EscapeString(href), stdhtml.EscapeString(label))
 }
 
 // writeUnavailableWikiLink renders the non-clickable placeholder for a broken
 // or unpublished target and reports whether n was such a placeholder. Links
 // carry a tooltip explaining the failure; embeds only carry it for broken
 // targets, which preserves the existing embed markup.
-func (r *nodeRenderer) writeUnavailableWikiLink(w util.BufWriter, n *WikiLink, withTitle bool) bool {
+func (r *nodeRenderer) writeUnavailableWikiLink(w util.BufWriter, n *WikiLink, includeTooltip bool) bool {
 	display := stdhtml.EscapeString(wikiDisplay(n))
-	zh := r.zh()
 	switch {
 	case n.Broken:
-		title := "Link not found: " + n.Raw
-		if zh {
-			title = "未找到链接: " + n.Raw
-		}
+		title := r.localize("未找到链接: "+n.Raw, "Link not found: "+n.Raw)
 		fmt.Fprintf(w, `<span class="internal internal-link broken" title="%s">%s</span>`,
 			stdhtml.EscapeString(title), display)
 		return true
 	case n.Unpublished:
-		if withTitle {
-			title := "Page is not published"
-			if zh {
-				title = "页面未发布"
-			}
+		if includeTooltip {
+			title := r.localize("页面未发布", "Page is not published")
 			fmt.Fprintf(w, `<span class="internal internal-link unpublished" title="%s">%s</span>`,
 				stdhtml.EscapeString(title), display)
 		} else {
@@ -309,6 +309,15 @@ func (r *nodeRenderer) zh() bool {
 	return strings.HasPrefix(lang, "zh")
 }
 
+// localize returns the Chinese text when the site language is Chinese and the
+// English text otherwise. Every generated label goes through this one rule.
+func (r *nodeRenderer) localize(zh, en string) string {
+	if r.zh() {
+		return zh
+	}
+	return en
+}
+
 // wikiDisplay is the visible label of a wikilink: explicit alias, then target,
 // then anchor (for same-page links such as [[#Heading]]).
 func wikiDisplay(n *WikiLink) string {
@@ -327,8 +336,7 @@ func (r *nodeRenderer) renderTag(w util.BufWriter, src []byte, node ast.Node, en
 	}
 	n := node.(*Tag)
 	if n.Href != "" {
-		fmt.Fprintf(w, `<a class="internal internal-link tag-link" href="%s">%s</a>`,
-			stdhtml.EscapeString(r.href(n, n.Href)), stdhtml.EscapeString(n.Name))
+		writeInternalAnchor(w, "internal internal-link tag-link", r.href(n, n.Href), n.Name)
 	} else {
 		fmt.Fprintf(w, `<span class="internal internal-link tag-link">%s</span>`, stdhtml.EscapeString(n.Name))
 	}

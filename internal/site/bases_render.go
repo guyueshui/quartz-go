@@ -79,38 +79,17 @@ func (s *Site) renderBaseHTMLView(ep *ExtraPage, raw []byte, viewName string) (s
 	r := &basePageRenderer{site: s, page: ep, def: bd}
 	views := bd.selectViews(viewName)
 	inst := baseInstanceSeq.Add(1)
-	var b strings.Builder
-	b.WriteString(basePageOpen)
 	// Multiple views get a tab bar; only the first panel is visible until the
 	// front-end switches tabs. A single view (or a #View-selected embed) keeps
 	// the plain shell without tabs or hidden panels.
-	if len(views) > 1 {
-		ui := s.ui()
-		b.WriteString(`<div class="bases-tabs" role="tablist" aria-orientation="horizontal" aria-label="` + stdhtml.EscapeString(ui.Views) + `">`)
-		for i, view := range views {
-			label := baseViewTabLabel(ui, view, i)
-			n := strconv.FormatUint(inst, 10) + "-" + strconv.Itoa(i)
-			active := i == 0
-			tabindex := "-1"
-			if active {
-				tabindex = "0"
-			}
-			selected := "false"
-			if active {
-				selected = "true"
-			}
-			b.WriteString(`<button type="button" class="bases-tab`)
-			if active {
-				b.WriteString(` is-active`)
-			}
-			b.WriteString(`" id="bases-tab-` + n + `" role="tab" aria-controls="bases-panel-` + n +
-				`" aria-selected="` + selected + `" tabindex="` + tabindex + `" data-bases-tab="` + strconv.Itoa(i) + `">` +
-				stdhtml.EscapeString(label) + `</button>`)
-		}
-		b.WriteString(`</div>`)
+	multi := len(views) > 1
+	var b strings.Builder
+	b.WriteString(basePageOpen)
+	if multi {
+		r.writeBaseTabs(&b, views, inst)
 	}
 	b.WriteString(baseViewsOpen)
-	multi := len(views) > 1
+	// Panels only carry ARIA ids when a tab bar exists to reference them.
 	panelInst := uint64(0)
 	if multi {
 		panelInst = inst
@@ -120,6 +99,38 @@ func (s *Site) renderBaseHTMLView(ep *ExtraPage, raw []byte, viewName string) (s
 	}
 	b.WriteString(baseViewsClose)
 	return b.String(), nil
+}
+
+// basePanelID builds the shared "<instance>-<index>" suffix that ties a tab
+// button to its panel ("bases-tab-<id>" / "bases-panel-<id>").
+func basePanelID(inst uint64, idx int) string {
+	return strconv.FormatUint(inst, 10) + "-" + strconv.Itoa(idx)
+}
+
+// writeBaseTabs renders the tab bar of a multi-view base. The first tab is
+// active and is the only one in the tab order; the front-end updates the
+// selected tab and panel visibility on click.
+func (r *basePageRenderer) writeBaseTabs(b *strings.Builder, views []baseView, inst uint64) {
+	ui := r.site.ui()
+	b.WriteString(`<div class="bases-tabs" role="tablist" aria-orientation="horizontal" aria-label="` + stdhtml.EscapeString(ui.Views) + `">`)
+	for i, view := range views {
+		id := basePanelID(inst, i)
+		active := i == 0
+		selected, tabindex := "false", "-1"
+		if active {
+			selected, tabindex = "true", "0"
+		}
+		activeClass := ""
+		if active {
+			activeClass = ` is-active`
+		}
+		label := baseViewTabLabel(ui, view, i)
+		b.WriteString(`<button type="button" class="bases-tab` + activeClass +
+			`" id="bases-tab-` + id + `" role="tab" aria-controls="bases-panel-` + id +
+			`" aria-selected="` + selected + `" tabindex="` + tabindex + `" data-bases-tab="` + strconv.Itoa(i) + `">` +
+			stdhtml.EscapeString(label) + `</button>`)
+	}
+	b.WriteString(`</div>`)
 }
 
 // baseViewTabLabel returns the tab caption for a view: its name, falling back
@@ -165,7 +176,7 @@ func (r *basePageRenderer) renderView(b *strings.Builder, view baseView, panel i
 	if inst != 0 {
 		// Only multi-view bases have a tab bar; a single-view base has no tab
 		// to label its panel, so it stays a plain section.
-		n := strconv.FormatUint(inst, 10) + "-" + strconv.Itoa(panel)
+		n := basePanelID(inst, panel)
 		b.WriteString(` id="bases-panel-` + n + `" aria-labelledby="bases-tab-` + n + `" role="tabpanel"`)
 	}
 	if hidden {
@@ -235,14 +246,10 @@ func renderBaseCardsView(r *basePageRenderer, b *strings.Builder, view baseView,
 	order := baseViewOrder(view)
 	b.WriteString(`<div class="bases-cards">`)
 	for _, d := range rows {
-		ctx := r.docCtx(d)
 		b.WriteString(`<div class="bases-card"><div class="bases-card-body">`)
 		b.WriteString(`<a class="bases-card-link internal internal-link" href="` + stdhtml.EscapeString(slug.PageHref(r.page.Slug, d.Slug)) + `"><div class="bases-card-title">` + stdhtml.EscapeString(d.Title) + `</div></a>`)
-		for _, key := range order {
-			if !isBaseSummaryColumn(key) {
-				continue
-			}
-			b.WriteString(`<div class="bases-card-row"><span class="bases-card-label">` + stdhtml.EscapeString(r.header(key)) + `</span><div class="bases-card-value">` + r.site.baseCell(key, ctx) + `</div></div>`)
+		for _, c := range r.baseSummaryCells(d, order) {
+			b.WriteString(`<div class="bases-card-row"><span class="bases-card-label">` + stdhtml.EscapeString(c.header) + `</span><div class="bases-card-value">` + c.html + `</div></div>`)
 		}
 		b.WriteString(`</div></div>`)
 	}
@@ -254,18 +261,34 @@ func renderBaseListView(r *basePageRenderer, b *strings.Builder, view baseView, 
 	order := baseViewOrder(view)
 	b.WriteString(`<ul class="bases-list">`)
 	for _, d := range rows {
-		ctx := r.docCtx(d)
 		b.WriteString(`<li class="bases-list-item"><a class="internal internal-link" href="` + stdhtml.EscapeString(slug.PageHref(r.page.Slug, d.Slug)) + `">` + stdhtml.EscapeString(d.Title) + `</a>`)
-		for _, key := range order {
-			if !isBaseSummaryColumn(key) {
-				continue
-			}
-			b.WriteString(`<span class="bases-list-prop">` + r.site.baseCell(key, ctx) + `</span>`)
+		for _, c := range r.baseSummaryCells(d, order) {
+			b.WriteString(`<span class="bases-list-prop">` + c.html + `</span>`)
 		}
 		b.WriteString(`</li>`)
 	}
 	b.WriteString(`</ul>`)
 	writeBaseEmpty(r, b, rows)
+}
+
+// baseSummaryCell is one property row rendered by the cards and list views.
+type baseSummaryCell struct {
+	header string
+	html   string
+}
+
+// baseSummaryCells renders the per-row property values shared by the cards
+// and list views, skipping the file columns already shown as the item title.
+func (r *basePageRenderer) baseSummaryCells(d *ofm.Doc, order []string) []baseSummaryCell {
+	var cells []baseSummaryCell
+	ctx := r.docCtx(d)
+	for _, key := range order {
+		if !isBaseSummaryColumn(key) {
+			continue
+		}
+		cells = append(cells, baseSummaryCell{header: r.header(key), html: r.site.baseCell(key, ctx)})
+	}
+	return cells
 }
 
 // baseCell renders one value of a row. file.name/file.link render a page link
@@ -279,14 +302,20 @@ func (s *Site) baseCell(key string, ctx *baseCtx) string {
 	case "file.tags":
 		return baseTagsCell(ctx.pageSlug, doc.Tags)
 	}
-	v := ctx.columnValue(key)
+	return baseValueHTML(ctx.columnValue(key))
+}
+
+// baseValueHTML renders a plain (non-link) cell value: array values in a
+// list-value span, non-zero timestamps as <time>, everything else as escaped
+// text.
+func baseValueHTML(v any) string {
 	switch x := v.(type) {
 	case nil:
 		return ""
 	case []string:
-		return `<span class="bases-list-value">` + stdhtml.EscapeString(strings.Join(x, ", ")) + `</span>`
+		return baseListValueHTML(strings.Join(x, ", "))
 	case []any:
-		return `<span class="bases-list-value">` + stdhtml.EscapeString(baseToString(x)) + `</span>`
+		return baseListValueHTML(baseToString(x))
 	case time.Time:
 		if x.IsZero() {
 			return ""
@@ -294,6 +323,10 @@ func (s *Site) baseCell(key string, ctx *baseCtx) string {
 		return `<time datetime="` + x.UTC().Format(time.RFC3339) + `">` + x.Format("2006-01-02") + `</time>`
 	}
 	return stdhtml.EscapeString(baseToString(v))
+}
+
+func baseListValueHTML(text string) string {
+	return `<span class="bases-list-value">` + stdhtml.EscapeString(text) + `</span>`
 }
 
 func baseTagsCell(pageSlug string, tags []string) string {

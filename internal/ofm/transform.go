@@ -69,18 +69,9 @@ type headingIDTransformer struct{}
 func (t *headingIDTransformer) Transform(doc *ast.Document, reader text.Reader, pc parser.Context) {
 	src := reader.Source()
 	sl := slug.NewSlugger()
-	ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
-		if !entering {
-			return ast.WalkContinue, nil
-		}
-		h, ok := n.(*ast.Heading)
-		if !ok {
-			return ast.WalkContinue, nil
-		}
-		id := sl.Slug(PlainText(h, src))
-		h.SetAttributeString("id", []byte(id))
-		return ast.WalkContinue, nil
-	})
+	for _, h := range collectNodes[*ast.Heading](doc) {
+		h.SetAttributeString("id", []byte(sl.Slug(PlainText(h, src))))
+	}
 }
 
 // PlainText flattens the visible text of an inline subtree.

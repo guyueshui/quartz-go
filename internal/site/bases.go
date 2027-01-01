@@ -1,8 +1,9 @@
 package site
 
 // This file defines the Obsidian Bases (.base) schema and decodes its YAML.
-// Expression evaluation lives in bases_expr.go, filtering/sorting in
-// bases_query.go and HTML rendering in bases_render.go.
+// Expression evaluation is split across bases_expr.go (context and built-ins),
+// bases_expr_lex.go, bases_expr_parse.go and bases_values.go; filtering and
+// sorting live in bases_query.go and HTML rendering in bases_render.go.
 
 import (
 	"fmt"
@@ -135,8 +136,10 @@ func parseBaseViews(v any) []baseView {
 
 func parseBaseView(vm map[string]any) baseView {
 	v := baseView{
+		// Type is lower-cased before the empty/"<nil>" fallback check, so a
+		// literal "<Nil>" string in YAML also falls back (historical).
 		Type:    strings.ToLower(fmt.Sprint(vm["type"])),
-		Name:    fmt.Sprint(vm["name"]),
+		Name:    baseYAMLText(vm["name"]),
 		Filters: vm["filters"],
 		Order:   asStringSlice(vm["order"]),
 		Sort:    parseBaseSorts(vm["sort"]),
@@ -144,7 +147,7 @@ func parseBaseView(vm map[string]any) baseView {
 	if v.Type == "" || v.Type == "<nil>" {
 		v.Type = defaultBaseViewType
 	}
-	if v.Name == "" || v.Name == "<nil>" {
+	if v.Name == "" {
 		// Keep the historical English fallback for view matching/sorting, but
 		// remember that the name was not user-supplied so display can be
 		// localized (UIText.ViewTypeName).
@@ -171,7 +174,7 @@ func parseBaseSorts(v any) []baseSort {
 		if sm == nil {
 			continue
 		}
-		dir := strings.ToUpper(fmt.Sprint(sm["direction"]))
+		dir := strings.ToUpper(baseYAMLText(sm["direction"]))
 		if dir != "DESC" {
 			dir = "ASC"
 		}
@@ -186,6 +189,17 @@ func parseBaseYAML(raw []byte) (*baseDef, error) {
 		return nil, fmt.Errorf("parse base: %w", err)
 	}
 	return parseBaseDef(def), nil
+}
+
+// baseYAMLText returns the scalar YAML value as text. An absent value and the
+// literal string "<nil>" both yield "", matching the historical
+// fmt.Sprint-then-check-against-"<nil>" parsing behavior.
+func baseYAMLText(v any) string {
+	s := fmt.Sprint(v)
+	if s == "<nil>" {
+		return ""
+	}
+	return s
 }
 
 // selectViews returns the views to render. A non-empty viewName selects the

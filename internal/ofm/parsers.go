@@ -23,20 +23,27 @@ func (p *wikiLinkParser) Parse(parent ast.Node, block text.Reader, pc parser.Con
 	if !ok {
 		return nil
 	}
-	end := bytes.Index(line[start:], []byte("]]"))
-	if end < 0 {
-		return nil
-	}
-	raw := string(line[start : start+end])
-	if strings.TrimSpace(raw) == "" {
+	raw, consumed, ok := scanUntilCloser(line[start:], "]]")
+	if !ok || strings.TrimSpace(raw) == "" {
 		return nil
 	}
 	target, anchor, alias := splitWikiContent(raw)
 	if target == "" && anchor == "" {
 		return nil
 	}
-	block.Advance(start + end + 2)
+	block.Advance(start + consumed)
 	return &WikiLink{Target: target, Anchor: anchor, Alias: alias, Embed: embed, Raw: raw}
+}
+
+// scanUntilCloser returns the raw (untrimmed) content before the first closer
+// in rest and the number of bytes consumed including that closer. ok is false
+// when the closer is missing.
+func scanUntilCloser(rest []byte, closer string) (content string, consumed int, ok bool) {
+	i := bytes.Index(rest, []byte(closer))
+	if i < 0 {
+		return "", 0, false
+	}
+	return string(rest[:i]), i + len(closer), true
 }
 
 // wikiLinkOpen recognises the "[[" / "![[" opener and returns the index at
@@ -160,15 +167,11 @@ func (p *highlightParser) Parse(parent ast.Node, block text.Reader, pc parser.Co
 	if len(line) < 4 || line[0] != '=' || line[1] != '=' {
 		return nil
 	}
-	end := bytes.Index(line[2:], []byte("=="))
-	if end < 0 {
+	content, consumed, ok := scanUntilCloser(line[2:], "==")
+	if !ok || strings.TrimSpace(content) == "" {
 		return nil
 	}
-	content := string(line[2 : 2+end])
-	if strings.TrimSpace(content) == "" {
-		return nil
-	}
-	block.Advance(2 + end + 2)
+	block.Advance(2 + consumed)
 	return &Highlight{Content: content}
 }
 

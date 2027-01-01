@@ -1,0 +1,23 @@
+/* ---------- footer ---------- */
+footer {
+  text-align: left;
+  margin-bottom: 4rem;
+  margin-top: 1rem;
+  color: var(--gray);
+}
+footer p,
+footer li,
+footer a,
+footer span {
+  color: var(--gray);
+}
+footer a:hover { color: var(--tertiary); }
+footer ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: row;
+  gap: 1rem;
+  margin-top: -1rem;
+}

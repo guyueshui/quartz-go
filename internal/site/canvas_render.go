@@ -188,7 +188,13 @@ func (s *Site) canvasFileNodeHTML(ep *ExtraPage, n canvasNode, sess *ofm.RenderS
 	if html, ok := s.canvasAttachmentHTML(ep, source, file); ok {
 		return html
 	}
-	return `<div class="canvas-node-content"><span class="internal internal-link broken">` + stdhtml.EscapeString(file) + `</span></div>`
+	return canvasBrokenNodeHTML(file)
+}
+
+// canvasBrokenNodeHTML is the placeholder for a file node whose target does
+// not resolve to any note, extra page or attachment.
+func canvasBrokenNodeHTML(label string) string {
+	return `<div class="canvas-node-content"><span class="internal internal-link broken">` + stdhtml.EscapeString(label) + `</span></div>`
 }
 
 // canvasNodeFile trims and percent-decodes the file path of a file node.
@@ -214,7 +220,7 @@ func (s *Site) canvasMarkdownEmbed(ep *ExtraPage, source *ofm.Doc, file, subpath
 	}
 	d := s.chooseDoc(source, docs)
 	if !s.PubSet[d] {
-		return `<div class="canvas-node-content"><span class="internal internal-link broken">` + stdhtml.EscapeString(d.Title) + `</span></div>`, true
+		return canvasBrokenNodeHTML(d.Title), true
 	}
 	href := slug.PageHref(ep.Slug, d.Slug)
 	content := s.canvasSubpathContent(ep, d, subpath, sess)
@@ -321,41 +327,47 @@ func (s *Site) renderCanvasNoteNodes(doc *ofm.Doc, pageSlug string, nodes []ast.
 	return b.Bytes(), nil
 }
 
-// canvasLinkNodeHTML renders a link node. Absolute URLs keep the external
-// markup (with dangerous schemes neutralised to "#"); vault-relative paths are
-// resolved through the same lookup rules as markdown links.
+// canvasLinkNodeHTML renders a link node from the anchor resolved by
+// canvasLinkNodeAnchor.
 func (s *Site) canvasLinkNodeHTML(ep *ExtraPage, raw string, anchorDoc *ofm.Doc) string {
 	dest := strings.TrimSpace(raw)
-	const open = `<div class="canvas-node-content canvas-node-link">`
-	const close = `</div>`
+	href, class := s.canvasLinkNodeAnchor(ep, dest, anchorDoc)
+	return `<div class="canvas-node-content canvas-node-link">` + canvasLinkAnchor(href, class, dest) + `</div>`
+}
+
+// canvasLinkNodeAnchor resolves a link node's destination to a href and CSS
+// class. Empty and unresolvable destinations are broken; absolute URLs keep
+// their scheme unless it is dangerous (then "#"); vault-relative paths follow
+// markdown link lookup rules.
+func (s *Site) canvasLinkNodeAnchor(ep *ExtraPage, dest string, anchorDoc *ofm.Doc) (href, class string) {
 	if dest == "" {
-		return open + canvasLinkAnchor("#", canvasLinkBroken, dest) + close
+		return "#", canvasLinkBroken
 	}
 	if schemeRe.MatchString(dest) || strings.HasPrefix(dest, "//") {
-		href := dest
+		href = dest
 		if ghtml.IsDangerousURL([]byte(dest)) {
 			href = "#"
 		}
-		return open + canvasLinkAnchor(href, canvasLinkExternal, dest) + close
+		return href, canvasLinkExternal
 	}
 	source := &ofm.Doc{RelPath: ep.RelPath, Slug: ep.Slug}
 	if strings.HasPrefix(dest, "#") {
-		return open + canvasLinkAnchor(s.canvasSamePageAnchor(ep, dest, anchorDoc), canvasLinkInternal, dest) + close
+		return s.canvasSamePageAnchor(ep, dest, anchorDoc), canvasLinkInternal
 	}
 	rel, frag, ok := localDestPath(source, dest)
 	if !ok {
-		return open + canvasLinkAnchor("#", canvasLinkBroken, dest) + close
+		return "#", canvasLinkBroken
 	}
 	if escapesVault(rel) {
 		s.brokenLink(source, dest, "path escapes vault")
-		return open + canvasLinkAnchor("#", canvasLinkBroken, dest) + close
+		return "#", canvasLinkBroken
 	}
-	href, class, ok := s.canvasInternalHref(ep, source, dest, rel, frag)
+	href, class, ok = s.canvasInternalHref(ep, source, dest, rel, frag)
 	if !ok {
 		s.brokenLink(source, dest, "not found")
-		return open + canvasLinkAnchor("#", canvasLinkBroken, dest) + close
+		return "#", canvasLinkBroken
 	}
-	return open + canvasLinkAnchor(href, class, dest) + close
+	return href, class
 }
 
 // canvasSamePageAnchor rewrites a `#Heading` link node to the heading id the

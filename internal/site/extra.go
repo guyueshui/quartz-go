@@ -32,13 +32,8 @@ func (s *Site) loadExtraPages(files []vault.File) {
 	s.extraByPath = map[string]*ExtraPage{}
 	s.extraByBase = map[string][]*ExtraPage{}
 	s.extraByNoExt = map[string][]*ExtraPage{}
-	used := map[string]bool{}
-	for _, d := range s.Published {
-		used[d.Slug] = true
-	}
-	sorted := append([]vault.File(nil), files...)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].RelPath < sorted[j].RelPath })
-	for _, f := range sorted {
+	usedSlugs := s.publishedSlugs()
+	for _, f := range sortedFilesByPath(files) {
 		if !s.Cfg.Publish.ShouldPublish(f.RelPath, nil) {
 			continue
 		}
@@ -47,31 +42,64 @@ func (s *Site) loadExtraPages(files []vault.File) {
 			s.warnf("read %s: %v", f.RelPath, err)
 			continue
 		}
-		ext := path.Ext(f.RelPath)
-		base := strings.TrimSuffix(f.RelPath, ext)
-		pgSlug := slug.FilePath(base)
-		if used[pgSlug] {
-			// Avoid clobbering a markdown page with the same name.
-			pgSlug += strings.ToLower(ext)
-		}
-		used[pgSlug] = true
-		ep := &ExtraPage{
-			RelPath: f.RelPath,
-			Slug:    pgSlug,
-			Title:   path.Base(base),
-			Kind:    f.Kind,
-			File:    f,
-			Raw:     raw,
-			ModTime: f.ModTime,
-			Size:    f.Size,
-		}
+		ep := newExtraPage(f, raw, usedSlugs.claimExtraSlug(f.RelPath))
 		s.ExtraPages = append(s.ExtraPages, ep)
-		s.extraByPath[normalizeRel(f.RelPath)] = ep
-		baseName := path.Base(f.RelPath)
-		s.extraByBase[normalizeName(baseName)] = append(s.extraByBase[normalizeName(baseName)], ep)
-		noExt := strings.TrimSuffix(baseName, path.Ext(baseName))
-		s.extraByNoExt[normalizeName(noExt)] = append(s.extraByNoExt[normalizeName(noExt)], ep)
+		s.indexExtra(ep)
 	}
+}
+
+// slugClaims tracks the slugs handed out so far. Extra pages must not clobber
+// a markdown page or each other, so a taken slug falls back to its file
+// extension.
+type slugClaims map[string]bool
+
+// publishedSlugs reserves the slug of every published note.
+func (s *Site) publishedSlugs() slugClaims {
+	used := make(slugClaims, len(s.Published))
+	for _, d := range s.Published {
+		used[d.Slug] = true
+	}
+	return used
+}
+
+// claimExtraSlug returns the page slug for an extra page at relPath. A slug
+// already used by a note or an earlier extra page gets the lower-cased file
+// extension appended so the two pages do not overwrite each other.
+func (c slugClaims) claimExtraSlug(relPath string) string {
+	ext := path.Ext(relPath)
+	pageSlug := slug.FilePath(strings.TrimSuffix(relPath, ext))
+	if c[pageSlug] {
+		pageSlug += strings.ToLower(ext)
+	}
+	c[pageSlug] = true
+	return pageSlug
+}
+
+func sortedFilesByPath(files []vault.File) []vault.File {
+	sorted := append([]vault.File(nil), files...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].RelPath < sorted[j].RelPath })
+	return sorted
+}
+
+func newExtraPage(f vault.File, raw []byte, pageSlug string) *ExtraPage {
+	return &ExtraPage{
+		RelPath: f.RelPath,
+		Slug:    pageSlug,
+		Title:   path.Base(strings.TrimSuffix(f.RelPath, path.Ext(f.RelPath))),
+		Kind:    f.Kind,
+		File:    f,
+		Raw:     raw,
+		ModTime: f.ModTime,
+		Size:    f.Size,
+	}
+}
+
+func (s *Site) indexExtra(ep *ExtraPage) {
+	s.extraByPath[normalizeRel(ep.RelPath)] = ep
+	baseName := path.Base(ep.RelPath)
+	s.extraByBase[normalizeName(baseName)] = append(s.extraByBase[normalizeName(baseName)], ep)
+	noExt := strings.TrimSuffix(baseName, path.Ext(baseName))
+	s.extraByNoExt[normalizeName(noExt)] = append(s.extraByNoExt[normalizeName(noExt)], ep)
 }
 
 func (s *Site) chooseExtra(source *ofm.Doc, list []*ExtraPage) *ExtraPage {

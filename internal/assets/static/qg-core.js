@@ -55,6 +55,19 @@
     return v || fallback;
   }
 
+  // Shared Array-like iteration for NodeLists / arrays, and the one breakpoint
+  // the mobile drawer, reader-mode sidebar handling and top-bar measurement
+  // all agree on.
+  var MOBILE_QUERY = '(max-width: 800px)';
+
+  function each(list, fn) {
+    for (var i = 0; i < list.length; i++) fn(list[i], i);
+  }
+
+  function isMobileLayout() {
+    return window.matchMedia ? window.matchMedia(MOBILE_QUERY).matches : window.innerWidth <= 800;
+  }
+
   // ------------------------------------------------------------ storage
   // localStorage throws in some privacy modes; treat failures as "no state".
   function storageGet(key) {
@@ -245,6 +258,8 @@
     isZh: isZh,
     pick: pick,
     cssVar: cssVar,
+    each: each,
+    isMobileLayout: isMobileLayout,
     storageGet: storageGet,
     storageSet: storageSet,
     loadScript: loadScript,
