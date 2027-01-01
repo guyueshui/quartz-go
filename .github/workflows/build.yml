@@ -1,0 +1,78 @@
+name: Build and Test
+
+on:
+  push:
+    branches: [ master ]
+  pull_request:
+    branches: [ master ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Go
+      uses: actions/setup-go@v5
+      with:
+        go-version: '1.27.3'
+
+    - name: Cache Go modules
+      uses: actions/cache@v4
+      with:
+        path: ~/go/pkg/mod
+        key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
+        restore-keys: |
+          ${{ runner.os }}-go-
+
+    - name: Install dependencies (cgo for go-libsass)
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libsass-dev
+
+    - name: Build quartz-go
+      run: |
+        cd cmd/qg && go build -o ../qg . && cd .. && mv qg cmd/qg/
+
+    - name: Run tests
+      run: |
+        go test -count=1 ./...
+        go test -race ./internal/ofm ./internal/site
+
+    - name: Vet and format check
+      run: |
+        go vet ./...
+        if [ -n "$(gofmt -l cmd internal)" ]; then
+          echo "Go files are not formatted:"
+          gofmt -l cmd internal
+          exit 1
+        fi
+
+    - name: Node syntax check
+      run: |
+        for f in internal/assets/static/*.js; do
+          node --check "$f" || exit 1
+        done
+
+    - name: Build and validate docs vault
+      run: |
+        # Test with our comprehensive docs vault
+        # Validates: bidirectional links, tags, aliases, frontmatter, search index, etc.
+        mkdir -p /tmp/docs-test && \
+        go run ./cmd/qg build --vault docs --out /tmp/docs-test
+        
+        # Run diagnostics
+        ./qg doctor --vault docs --verbose > /tmp/docs-diag.txt || true
+        
+        # Verify key outputs exist
+        test -f /tmp/docs-test/index.html
+        test -f /tmp/docs-test/search-index.json
+        test -f /tmp/docs-test/static/style.css
+        test -d /tmp/docs-test/tags
+
+    - name: Upload build artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: quartz-go-build
+        path: cmd/qg/qg

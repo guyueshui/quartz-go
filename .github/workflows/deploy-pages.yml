@@ -1,0 +1,58 @@
+name: Build and Deploy to GitHub Pages
+
+on:
+  push:
+    branches: [ master ]
+  workflow_dispatch:
+
+jobs:
+  # Step 1: Build the static site from docs vault
+  build:
+    runs-on: ubuntu-latest
+    
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+      
+      - name: Install dependencies (libsass for SCSS)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsass-dev
+      
+      - name: Build quartz-go binary
+        run: |
+          cd cmd/qg && go build -o ../qg .
+          cd .. && mv qg cmd/qg/qg
+      
+      - name: Build documentation site
+        run: |
+          ./cmd/qg/qg build --vault docs --out public
+          
+      - name: Verify build output
+        run: |
+          ls -la public/
+          test -f public/index.html
+          test -f public/search-index.json
+          echo "✅ Build successful!"
+      
+      - name: Upload build artifacts
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: './public'
+          
+  # Step 2: Deploy to GitHub Pages
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    needs: build
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
