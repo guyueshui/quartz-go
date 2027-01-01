@@ -5,6 +5,10 @@ on:
     branches: [ master ]
   workflow_dispatch:
 
+permissions:
+  pages: write      # 用于 GitHub Pages 部署
+  id-token: write   # 用于身份验证
+
 jobs:
   # Step 1: Build the static site from docs vault
   build:
