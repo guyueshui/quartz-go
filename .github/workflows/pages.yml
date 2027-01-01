@@ -19,11 +19,16 @@ jobs:
       
       - name: Build quartz-go binary
         run: |
-          cd cmd/qg && go build -o ../qg .
+          # Build from root directory directly to avoid path issues
+          go build -o cmd/qg/qg ./cmd/qg
+      
+      - name: Verify binary exists
+        run: |
+          test -f cmd/qg/qg
       
       - name: Build documentation site
         run: |
-          ./qg build --vault docs --out public
+          ./cmd/qg/qg build --vault docs --out public
           echo "Built $(ls public/*.html | wc -l) pages"
       
       - name: Generate search index

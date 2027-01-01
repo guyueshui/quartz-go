@@ -31,9 +31,14 @@ jobs:
         sudo apt-get update
         sudo apt-get install -y libsass-dev
 
-    - name: Build quartz-go
+    - name: Build quartz-go binary
       run: |
-        cd cmd/qg && go build -o ../qg . && cd .. && mv qg cmd/qg/
+        # Build from root directory directly to avoid path issues
+        go build -o cmd/qg/qg ./cmd/qg
+        
+    - name: Verify binary exists
+      run: |
+        test -f cmd/qg/qg
 
     - name: Run tests
       run: |
