@@ -25,8 +25,12 @@ jobs:
       
       - name: Build quartz-go binary
         run: |
-          cd cmd/qg && go build -o ../qg .
-          cd .. && mv qg cmd/qg/qg
+          # Build directly from root directory, output to cmd/qg/qg
+          go build -o cmd/qg/qg ./cmd/qg
+      
+      - name: Verify binary
+        run: |
+          test -f cmd/qg/qg
       
       - name: Build documentation site
         run: |
