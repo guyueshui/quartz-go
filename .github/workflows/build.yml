@@ -67,8 +67,8 @@ jobs:
         mkdir -p /tmp/docs-test && \
         go run ./cmd/qg build --vault docs --out /tmp/docs-test
         
-        # Run diagnostics
-        ./qg doctor --vault docs --verbose > /tmp/docs-diag.txt || true
+        # Run diagnostics using the compiled binary
+        ./cmd/qg/qg doctor --vault docs --verbose > /tmp/docs-diag.txt || true
         
         # Verify key outputs exist
         test -f /tmp/docs-test/index.html
